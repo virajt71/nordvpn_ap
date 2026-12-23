@@ -179,7 +179,7 @@ fn collision_error(existing: &Stack, candidate: &Stack) -> Option<String> {
     }
 }
 
-async fn add_security_headers(
+pub async fn add_security_headers(
     req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
@@ -188,7 +188,7 @@ async fn add_security_headers(
     headers.insert("X-Content-Type-Options", axum::http::HeaderValue::from_static("nosniff"));
     headers.insert("X-Frame-Options", axum::http::HeaderValue::from_static("DENY"));
     headers.insert("X-XSS-Protection", axum::http::HeaderValue::from_static("1; mode=block"));
-    headers.insert("Content-Security-Policy", axum::http::HeaderValue::from_static("default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ws: wss:;"));
+    headers.insert("Content-Security-Policy", axum::http::HeaderValue::from_static("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self' ws: wss:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"));
     headers.insert("Permissions-Policy", axum::http::HeaderValue::from_static("geolocation=(), microphone=(), camera=()"));
     headers.insert("Referrer-Policy", axum::http::HeaderValue::from_static("strict-origin-when-cross-origin"));
     response
@@ -279,7 +279,6 @@ pub fn create_router(state: AppState, auth: Arc<Auth>) -> Router {
             get(stream_stacks).layer(middleware::from_fn_with_state(auth, auth::require_session)),
         )
         .nest("/api", api_routes)
-        .layer(middleware::from_fn(add_security_headers))
         .with_state(state)
 }
 

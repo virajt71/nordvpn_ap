@@ -123,7 +123,9 @@ async fn main() {
         .layer(cors)
         .layer(tower_http::trace::TraceLayer::new_for_http())
         .nest_service("/static", ServeDir::new(&static_dir))
-        .fallback_service(ServeFile::new(fallback_file));
+        .fallback_service(ServeFile::new(fallback_file))
+        // Outermost, so the app page and static files get the headers too, not only the API.
+        .layer(axum::middleware::from_fn(api::add_security_headers));
 
     // Address and listener setup
     let port = env::var("API_PORT")
