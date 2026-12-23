@@ -1,0 +1,17 @@
+#!/bin/sh
+# Stops a push that contains a secret in any of the commits being sent.
+cd "$(git rev-parse --show-toplevel)" || exit 1
+. .githooks/scan.sh
+
+zero=0000000000000000000000000000000000000000
+while read -r _local_ref local_sha _remote_ref remote_sha; do
+    [ "$local_sha" = "$zero" ] && continue # deleting a branch
+    if [ "$remote_sha" != "$zero" ] && git cat-file -e "$remote_sha^{commit}" 2>/dev/null; then
+        range="$remote_sha..$local_sha"
+    else
+        range="$local_sha --not --remotes"
+    fi
+    # shellcheck disable=SC2086
+    git log --name-only --diff-filter=ACMR --format= $range | check_names || exit 1
+    gitleaks git --redact --no-banner --log-opts="$range" . || exit 1
+done

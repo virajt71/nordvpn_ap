@@ -1,0 +1,22 @@
+# Used by the Git hooks in .githooks/ and by the Gitleaks job in CI.
+title = "nordvpn_ap"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "shell-default-secret"
+description = "Password or key written as a shell default, ${NAME:-value}"
+regex = '''(?i)(?:password|passwd|psk|secret|token|private_key)[a-z_]*=["']?\$\{[a-z_]+:-([^}"'$]{6,})\}'''
+secretGroup = 1
+
+[[rules]]
+id = "assigned-secret"
+description = "Password or key assigned a literal value"
+regex = '''(?m)^[\s-]*(?:export\s+)?[A-Z_]*(?:PASSWORD|PRIVATE_KEY|TOKEN|PSK|SECRET)[A-Z_]*=["']?([^\s"'$<{]{6,})'''
+secretGroup = 1
+
+[[rules.allowlists]]
+description = "Documentation placeholders"
+regexTarget = "secret"
+regexes = ['''(?i)^(your|example|placeholder|xxx)''']
