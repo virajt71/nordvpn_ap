@@ -17,6 +17,28 @@ export function useAccount() {
 const post = (path: string, body: object = {}) => vpnRequest(path, { method: 'POST', body: JSON.stringify(body) });
 const message = (caught: unknown) => (caught instanceof Error ? caught.message : 'Something went wrong.');
 
+// Mirrors check_password_rule in src/auth.rs; the server is the one that enforces it.
+const PASSWORD_RULES: [string, RegExp][] = [
+  ['8 characters or more', /^.{8,}$/u],
+  ['A capital letter', /\p{Lu}/u],
+  ['A number', /\p{N}/u],
+  ['A symbol, such as ! @ # ?', /[^\p{L}\p{N}\s]/u],
+];
+const meetsRules = (password: string) => PASSWORD_RULES.every(([, rule]) => rule.test(password));
+const RULE_ERROR = 'The password does not meet all the requirements.';
+
+function PasswordRules({ value }: { value: string }) {
+  return (
+    <ul aria-label="Password requirements" className="space-y-0.5 text-xs">
+      {PASSWORD_RULES.map(([label, rule]) => (
+        <li key={label} className={rule.test(value) ? 'text-success' : 'text-muted-foreground'}>
+          {rule.test(value) ? '✓' : '•'} {label}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 function PasswordField({ id, label, value, onChange, autoComplete }: { id: string; label: string; value: string; onChange: (v: string) => void; autoComplete: 'current-password' | 'new-password' }) {
   return (
     <div className="space-y-1.5">
@@ -79,6 +101,7 @@ function SignIn({ isNew, onDone }: { isNew: boolean; onDone: () => Promise<void>
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
+    if (isNew && !meetsRules(password)) return setError(RULE_ERROR);
     if (isNew && password !== repeat) return setError('The passwords do not match.');
     setBusy(true);
     setError('');
@@ -102,7 +125,8 @@ function SignIn({ isNew, onDone }: { isNew: boolean; onDone: () => Promise<void>
             <label className="label" htmlFor="username">Username</label>
             <input id="username" className="field" required autoFocus autoComplete="username" value={username} onChange={e => setUsername(e.target.value)} />
           </div>
-          <PasswordField id="password" label={isNew ? 'Password (8 characters or more)' : 'Password'} value={password} onChange={setPassword} autoComplete={isNew ? 'new-password' : 'current-password'} />
+          <PasswordField id="password" label="Password" value={password} onChange={setPassword} autoComplete={isNew ? 'new-password' : 'current-password'} />
+          {isNew && <PasswordRules value={password} />}
           {isNew && <PasswordField id="repeat" label="Repeat password" value={repeat} onChange={setRepeat} autoComplete="new-password" />}
           {error && <p role="alert" className="text-sm text-warning">{error}</p>}
           <Button type="submit" className="w-full" disabled={busy}>{busy ? 'Please wait…' : isNew ? 'Create login' : 'Sign in'}</Button>
@@ -129,6 +153,7 @@ export function ChangePasswordDialog({ onClose, onChanged }: { onClose: () => vo
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
+    if (!meetsRules(next)) return setError(RULE_ERROR);
     if (next !== repeat) return setError('The new passwords do not match.');
     setBusy(true);
     setError('');
@@ -151,7 +176,8 @@ export function ChangePasswordDialog({ onClose, onChanged }: { onClose: () => vo
         </div>
         <form onSubmit={submit} className="mt-4 space-y-4">
           <PasswordField id="current-password" label="Current password" value={current} onChange={setCurrent} autoComplete="current-password" />
-          <PasswordField id="new-password" label="New password (8 characters or more)" value={next} onChange={setNext} autoComplete="new-password" />
+          <PasswordField id="new-password" label="New password" value={next} onChange={setNext} autoComplete="new-password" />
+          <PasswordRules value={next} />
           <PasswordField id="repeat-password" label="Repeat new password" value={repeat} onChange={setRepeat} autoComplete="new-password" />
           {error && <p role="alert" className="text-sm text-warning">{error}</p>}
           <Button type="submit" className="w-full" disabled={busy}>{busy ? 'Saving…' : 'Change password'}</Button>

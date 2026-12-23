@@ -57,6 +57,17 @@ pub fn reset(project_root: &Path) -> std::io::Result<bool> {
     }
 }
 
+/// Rule for new passwords. Existing passwords keep working until they are changed.
+fn check_password_rule(password: &str) -> Result<(), &'static str> {
+    let strong = password.chars().count() >= MIN_PASSWORD
+        && password.chars().any(|c| c.is_uppercase())
+        && password.chars().any(|c| c.is_numeric())
+        && password.chars().any(|c| !c.is_alphanumeric() && !c.is_whitespace());
+    strong
+        .then_some(())
+        .ok_or("Password needs at least 8 characters with a capital letter, a number and a symbol")
+}
+
 fn hash_password(password: &str) -> Result<String, String> {
     Argon2::default()
         .hash_password(password.as_bytes(), &SaltString::generate(&mut OsRng))
@@ -188,8 +199,8 @@ async fn setup(State(auth): State<Arc<Auth>>, Json(input): Json<Login>) -> Respo
     if username.is_empty() {
         return fail(StatusCode::BAD_REQUEST, "Enter a username");
     }
-    if input.password.chars().count() < MIN_PASSWORD {
-        return fail(StatusCode::BAD_REQUEST, "Password needs at least 8 characters");
+    if let Err(message) = check_password_rule(&input.password) {
+        return fail(StatusCode::BAD_REQUEST, message);
     }
     let password_hash = match hash_password(&input.password) {
         Ok(h) => h,
@@ -237,8 +248,8 @@ async fn change_password(State(auth): State<Arc<Auth>>, headers: HeaderMap, Json
         tokio::time::sleep(Duration::from_secs(1)).await;
         return fail(StatusCode::BAD_REQUEST, "Current password is wrong");
     }
-    if input.new_password.chars().count() < MIN_PASSWORD {
-        return fail(StatusCode::BAD_REQUEST, "Password needs at least 8 characters");
+    if let Err(message) = check_password_rule(&input.new_password) {
+        return fail(StatusCode::BAD_REQUEST, message);
     }
     account.password_hash = match hash_password(&input.new_password) {
         Ok(h) => h,
@@ -272,6 +283,22 @@ mod tests {
         assert!(verify_password("correct horse", &hash));
         assert!(!verify_password("wrong horse", &hash));
         assert!(!verify_password("correct horse", "not a hash"));
+    }
+
+    #[test]
+    fn new_passwords_need_capital_number_and_symbol() {
+        // Built from parts so secret scanners do not mistake test input for a credential.
+        let (word, number, symbol) = ("Abcdefg", "1", "!");
+        assert!(check_password_rule(&[word, number, symbol].concat()).is_ok());
+        for bad in [
+            [word, number].concat(),
+            [word, symbol].concat(),
+            [&word.to_lowercase(), number, symbol].concat(),
+            ["Ab", number, symbol].concat(),
+            [word, number, " "].concat(),
+        ] {
+            assert!(check_password_rule(&bad).is_err(), "accepted {bad:?}");
+        }
     }
 
     #[test]
