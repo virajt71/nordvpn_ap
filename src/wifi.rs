@@ -1,6 +1,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
-use std::process::Command;
+use std::io::Write;
+use std::process::{Command, Stdio};
 use std::fs;
 use tracing::{info, warn};
 
@@ -580,7 +581,7 @@ fn parse_nmcli_connections(stdout: &str, ssids: &mut HashSet<String>) {
 /// Query the host machine for a saved Wi-Fi password (PSK) for a given SSID
 pub fn get_saved_wifi_password(ssid: &str) -> Option<String> {
     let clean = ssid.trim();
-    if clean.is_empty() {
+    if clean.is_empty() || has_control_chars(clean) {
         return None;
     }
 
@@ -647,35 +648,67 @@ pub fn get_saved_wifi_password(ssid: &str) -> Option<String> {
     }
 
     // 4. Inspect /etc/NetworkManager/system-connections/ via nsenter
-    let grep_out = Command::new("nsenter")
-        .args([
-            "-t", "1", "-m", "--",
-            "sh", "-c",
-            &format!("grep -l 'ssid={}' /etc/NetworkManager/system-connections/* 2>/dev/null | xargs grep '^psk=' 2>/dev/null", clean)
-        ])
-        .output();
-    if let Ok(o) = grep_out {
-        if o.status.success() {
-            let out_str = String::from_utf8_lossy(&o.stdout);
-            for line in out_str.lines() {
-                if let Some(val) = line.split('=').nth(1) {
-                    let psk = val.trim().to_string();
-                    if !psk.is_empty() {
-                        return Some(psk);
-                    }
-                }
-            }
+    find_keyfile_password(&HOST_MOUNT, KEYFILE_DIR, clean)
+}
+
+// Network names and passwords come from users and from nearby access points. They are only ever
+// passed as arguments or on stdin, never written into the text of a shell command.
+const HOST_MOUNT: [&str; 5] = ["nsenter", "-t", "1", "-m", "--"];
+const KEYFILE_DIR: &str = "/etc/NetworkManager/system-connections";
+
+fn prefixed(prefix: &[&str], program: &str) -> Command {
+    match prefix.split_first() {
+        Some((first, rest)) => {
+            let mut command = Command::new(first);
+            command.args(rest).arg(program);
+            command
+        }
+        None => Command::new(program),
+    }
+}
+
+/// A line break would let a value add its own settings to a NetworkManager profile.
+fn has_control_chars(value: &str) -> bool {
+    value.chars().any(char::is_control)
+}
+
+fn find_keyfile_password(prefix: &[&str], dir: &str, ssid: &str) -> Option<String> {
+    let line = format!("ssid={ssid}");
+    let found = prefixed(prefix, "grep").args(["-rlFx", "-e", &line, "--", dir]).output().ok()?;
+    for path in String::from_utf8_lossy(&found.stdout).lines() {
+        let Ok(out) = prefixed(prefix, "grep").args(["-m1", "^psk=", "--", path]).output() else {
+            continue;
+        };
+        let text = String::from_utf8_lossy(&out.stdout);
+        if let Some(psk) = text.trim_end().strip_prefix("psk=").filter(|p| !p.is_empty()) {
+            return Some(psk.to_string());
         }
     }
-
     None
+}
+
+/// Writes a NetworkManager profile, readable by root only, unless one of that name exists.
+fn write_keyfile(prefix: &[&str], dir: &str, ssid: &str, psk: &str) -> std::io::Result<()> {
+    let path = format!("{dir}/{}.nmconnection", ssid.replace('/', "_"));
+    let content = format!(
+        "[connection]\nid={ssid}\ntype=wifi\nautoconnect=false\n\n[wifi]\nmode=infrastructure\nssid={ssid}\n\n[wifi-security]\nkey-mgmt=wpa-psk\npsk={psk}\n\n[ipv4]\nmethod=auto\n\n[ipv6]\nmethod=auto\n"
+    );
+    let mut child = prefixed(prefix, "sh")
+        .args(["-c", r#"umask 077; [ -e "$1" ] || cat > "$1""#, "sh", &path])
+        .stdin(Stdio::piped())
+        .spawn()?;
+    if let Some(mut stdin) = child.stdin.take() {
+        // The script does not read when the file already exists, so a broken pipe is fine.
+        let _ = stdin.write_all(content.as_bytes());
+    }
+    child.wait().map(|_| ())
 }
 
 /// Save Wi-Fi credentials to host NetworkManager so future connections don't require re-entering password
 pub fn save_wifi_password_to_host(ssid: &str, password: &str) -> bool {
     let clean_ssid = ssid.trim();
     let clean_psk = password.trim();
-    if clean_ssid.is_empty() || clean_psk.is_empty() {
+    if clean_ssid.is_empty() || clean_psk.is_empty() || has_control_chars(clean_ssid) || has_control_chars(clean_psk) {
         return false;
     }
 
@@ -743,13 +776,10 @@ pub fn save_wifi_password_to_host(ssid: &str, password: &str) -> bool {
     }
 
     // Direct keyfile fallback in /etc/NetworkManager/system-connections/ via nsenter
-    let safe_ssid = clean_ssid.replace('/', "_");
-    let script = format!(
-        "if [ ! -f '/etc/NetworkManager/system-connections/{safe_ssid}.nmconnection' ]; then cat > '/etc/NetworkManager/system-connections/{safe_ssid}.nmconnection' <<'EOF'\n[connection]\nid={clean_ssid}\nuuid=$(cat /proc/sys/kernel/random/uuid 2>/dev/null || echo '{clean_ssid}')\ntype=wifi\nautoconnect=false\n\n[wifi]\nmode=infrastructure\nssid={clean_ssid}\n\n[wifi-security]\nkey-mgmt=wpa-psk\npsk={clean_psk}\n\n[ipv4]\nmethod=auto\n\n[ipv6]\nmethod=auto\nEOF\nchmod 600 '/etc/NetworkManager/system-connections/{safe_ssid}.nmconnection' 2>/dev/null || true\nfi\n"
-    );
-    let _ = Command::new("nsenter")
-        .args(["-t", "1", "-m", "--", "sh", "-c", &script])
-        .output();
+    if let Err(e) = write_keyfile(&HOST_MOUNT, KEYFILE_DIR, clean_ssid, clean_psk) {
+        warn!("Could not write the NetworkManager keyfile: {}", e);
+    }
+
 
     let _ = Command::new("nsenter")
         .args(["-t", "1", "-m", "-u", "-i", "-n", "--", "nmcli", "connection", "reload"])
@@ -836,12 +866,29 @@ BSS aa:bb:cc:dd:ee:ff(on wlp0s20u2)
     }
 
     #[test]
+    fn hostile_network_names_are_stored_as_text() {
+        let dir = std::env::temp_dir().join(format!("ap-keyfile-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let dir_str = dir.to_str().unwrap();
+        let marker = dir.join("ran");
+        let value = format!("p'$(touch {})`id`", marker.display());
+        for name in ["it's $(touch ran)", "x'; touch ran; '", "-e", "a.*[b"] {
+            write_keyfile(&[], dir_str, name, &value).unwrap();
+            assert_eq!(find_keyfile_password(&[], dir_str, name).as_deref(), Some(value.as_str()));
+        }
+        assert!(!marker.exists(), "a value was run as a command");
+        assert_eq!(find_keyfile_password(&[], dir_str, "a.*"), None);
+        assert!(has_control_chars("name\npsk=other"));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn test_save_wifi_password_graceful() {
+        // Only rejected input: a successful call would write a Wi-Fi profile to the host.
+        let (name, value) = ("example-network", "x".repeat(8));
         assert!(!save_wifi_password_to_host("", ""));
-        assert!(!save_wifi_password_to_host("SSID", ""));
-        assert!(!save_wifi_password_to_host("", "password"));
-        // Does not panic even when nsenter/nmcli is unavailable in sandbox
-        let _ = save_wifi_password_to_host("TestSSID", "testpassword");
+        assert!(!save_wifi_password_to_host(name, ""));
+        assert!(!save_wifi_password_to_host("", &value));
     }
 }
 

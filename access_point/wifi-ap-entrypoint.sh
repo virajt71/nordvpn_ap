@@ -13,7 +13,7 @@ AP_IFACE="${AP_IFACE:-wlan0}"
 AP_IP="${AP_IP:-192.168.60.1}"
 AP_SUBNET="${AP_SUBNET:-192.168.60.0/24}"
 AP_SSID="${AP_SSID:-MyHotspot}"
-AP_PASSWORD="${AP_PASSWORD:-ChangeMe123!}"
+AP_PASSWORD="${AP_PASSWORD:-}"
 AP_CHANNEL="${AP_CHANNEL:-6}"
 AP_HW_MODE="${AP_HW_MODE:-g}"
 AP_CHANNEL_WIDTH="${AP_CHANNEL_WIDTH:-20}"
@@ -43,6 +43,9 @@ TAG="[wifi-ap/${COUNTRY}]"
 log()  { echo "==> ${TAG} $*"; }
 warn() { echo "WARN ${TAG} $*"; }
 die()  { echo "ERROR ${TAG} $*"; exit 1; }
+
+# No default password: a hotspot must never start with a key that is public in this repository.
+[[ ${#AP_PASSWORD} -ge 8 ]] || die "AP_PASSWORD must be set to at least 8 characters."
 
 # ─── Find gluetun PID for VPN mode ───────────────────────────────────────────
 find_vpn_pid() {
@@ -224,6 +227,10 @@ save_host_wifi_credentials() {
     if [[ -z "$ssid" || -z "$psk" ]]; then
         return 0
     fi
+    # A line break would let a value add its own settings to the profile.
+    if [[ "$ssid$psk" == *[[:cntrl:]]* ]]; then
+        return 0
+    fi
 
     log "Ensuring credentials for SSID '${ssid}' are saved on host machine NetworkManager..."
 
@@ -248,34 +255,12 @@ save_host_wifi_credentials() {
     fi
 
     # Keyfile backup in /etc/NetworkManager/system-connections/
+    # The content goes in on stdin and the path as an argument: a network name is never script text.
     local safe_ssid="${ssid//\//_}"
     local keyfile="/etc/NetworkManager/system-connections/${safe_ssid}.nmconnection"
-    nsenter -t 1 -m -- sh -c "
-        if [ ! -f '$keyfile' ]; then
-            cat > '$keyfile' <<'EOF'
-[connection]
-id=${ssid}
-uuid=\$(cat /proc/sys/kernel/random/uuid 2>/dev/null || echo '${RANDOM}-\${RANDOM}')
-type=wifi
-autoconnect=false
-
-[wifi]
-mode=infrastructure
-ssid=${ssid}
-
-[wifi-security]
-key-mgmt=wpa-psk
-psk=${psk}
-
-[ipv4]
-method=auto
-
-[ipv6]
-method=auto
-EOF
-            chmod 600 '$keyfile' 2>/dev/null || true
-        fi
-    " 2>/dev/null || true
+    printf '[connection]\nid=%s\ntype=wifi\nautoconnect=false\n\n[wifi]\nmode=infrastructure\nssid=%s\n\n[wifi-security]\nkey-mgmt=wpa-psk\npsk=%s\n\n[ipv4]\nmethod=auto\n\n[ipv6]\nmethod=auto\n' \
+        "$ssid" "$ssid" "$psk" \
+        | nsenter -t 1 -m -- sh -c 'umask 077; [ -e "$1" ] || cat > "$1"' sh "$keyfile" 2>/dev/null || true
 
     nsenter -t 1 -m -u -i -n -- nmcli connection reload 2>/dev/null || true
 }
@@ -873,12 +858,12 @@ cleanup() {
         local gpid
         gpid=$(find_vpn_pid 2>/dev/null || true)
         if [[ -n "$gpid" ]]; then
-            nsenter -t "$gpid" -n -- bash -c "
-                iptables -t nat -D POSTROUTING -s ${AP_SUBNET} -o tun0 -j MASQUERADE 2>/dev/null || true
-                iptables -D FORWARD -s ${AP_SUBNET} -j ACCEPT 2>/dev/null || true
-                ip route del ${AP_SUBNET} 2>/dev/null || true
-                ip rule del to ${AP_SUBNET} lookup main priority 90 2>/dev/null || true
-            " 2>/dev/null || true
+            nsenter -t "$gpid" -n -- bash -c '
+                iptables -t nat -D POSTROUTING -s "$1" -o tun0 -j MASQUERADE 2>/dev/null || true
+                iptables -D FORWARD -s "$1" -j ACCEPT 2>/dev/null || true
+                ip route del "$1" 2>/dev/null || true
+                ip rule del to "$1" lookup main priority 90 2>/dev/null || true
+            ' bash "$AP_SUBNET" 2>/dev/null || true
         fi
     fi
 

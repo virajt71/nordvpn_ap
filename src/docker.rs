@@ -22,6 +22,9 @@ impl DockerManager {
     }
 
     pub fn generate_compose_file(&self, stack: &Stack, creds: &Credentials) -> Result<(), String> {
+        if !is_valid_stack_id(&stack.id) {
+            return Err("Stack ID may only contain letters, numbers, - and _".to_string());
+        }
         let stack_dir = self.get_stack_dir(&stack.id);
         
         // Ensure directories exist
@@ -70,12 +73,12 @@ impl DockerManager {
       - {host_stack_dir}/gluetun-state:/gluetun
     environment:
       - VPN_SERVICE_PROVIDER=nordvpn
-      - VPN_TYPE={vpn_type}
-      - OPENVPN_USER={vpn_user}
-      - OPENVPN_PASSWORD={vpn_pass}
-      - WIREGUARD_PRIVATE_KEY={wg_key}
-      - {location_env}
-      - FIREWALL_OUTBOUND_SUBNETS={firewall_outbound_subnets}
+      - "VPN_TYPE={vpn_type}"
+      - "OPENVPN_USER={vpn_user}"
+      - "OPENVPN_PASSWORD={vpn_pass}"
+      - "WIREGUARD_PRIVATE_KEY={wg_key}"
+      - "{location_env}"
+      - "FIREWALL_OUTBOUND_SUBNETS={firewall_outbound_subnets}"
       - DNS_SERVER=off
       - DNS_UPSTREAM_RESOLVER_TYPE=plain
       - DNS_UPSTREAM_PLAIN_ADDRESSES=127.0.0.1:53
@@ -92,12 +95,12 @@ impl DockerManager {
 "#,
                 id = stack.id,
                 host_stack_dir = host_stack_dir,
-                vpn_type = stack.vpn_type,
-                vpn_user = vpn_user,
-                vpn_pass = vpn_pass,
-                wg_key = wg_key,
-                location_env = location_env,
-                firewall_outbound_subnets = firewall_outbound_subnets,
+                vpn_type = escape_env(&stack.vpn_type),
+                vpn_user = escape_env(&vpn_user),
+                vpn_pass = escape_env(&vpn_pass),
+                wg_key = escape_env(&wg_key),
+                location_env = escape_env(&location_env),
+                firewall_outbound_subnets = escape_env(&firewall_outbound_subnets),
             ));
 
             if stack.adguard_dns.trim().is_empty() {
@@ -129,13 +132,13 @@ impl DockerManager {
         };
 
         let uplink_env = format!(
-            "      - MODE={mode}\n      - VPN_ENABLED={vpn_enabled}\n      - NORDVPN_ENABLED={vpn_enabled}\n      - UPLINK_IFACE={ul_iface}\n      - UPLINK_SSID={ul_ssid}\n      - UPLINK_PASSWORD={ul_pass}\n      - ADGUARD_DNS={adguard_dns}\n      - ADGUARD_DNS_PORT={adguard_dns_port}\n",
-            mode = stack.mode,
+            "      - \"MODE={mode}\"\n      - \"VPN_ENABLED={vpn_enabled}\"\n      - \"NORDVPN_ENABLED={vpn_enabled}\"\n      - \"UPLINK_IFACE={ul_iface}\"\n      - \"UPLINK_SSID={ul_ssid}\"\n      - \"UPLINK_PASSWORD={ul_pass}\"\n      - \"ADGUARD_DNS={adguard_dns}\"\n      - \"ADGUARD_DNS_PORT={adguard_dns_port}\"\n",
+            mode = escape_env(&stack.mode),
             vpn_enabled = stack.vpn_enabled,
-            ul_iface = stack.uplink_iface,
-            ul_ssid = stack.uplink_ssid,
-            ul_pass = stack.uplink_password,
-            adguard_dns = stack.adguard_dns,
+            ul_iface = escape_env(&stack.uplink_iface),
+            ul_ssid = escape_env(&stack.uplink_ssid),
+            ul_pass = escape_env(&stack.uplink_password),
+            adguard_dns = escape_env(&stack.adguard_dns),
             adguard_dns_port = stack.adguard_dns_port,
         );
 
@@ -167,29 +170,29 @@ impl DockerManager {
     pid: host
     privileged: true
     environment:
-      - AP_IFACE={ap_iface}
-      - AP_SSID={ssid}
-      - AP_PASSWORD={password}
-      - AP_CHANNEL={ap_channel}
-      - AP_HW_MODE={ap_hw_mode}
-      - AP_CHANNEL_WIDTH={ap_channel_width}
-      - AP_IP={ap_ip}
-      - AP_SUBNET={ap_subnet}
-      - AP_SECURITY={ap_security}
-      - ROUTING_TABLE={routing_table}
-      - COUNTRY={id}
+      - "AP_IFACE={ap_iface}"
+      - "AP_SSID={ssid}"
+      - "AP_PASSWORD={password}"
+      - "AP_CHANNEL={ap_channel}"
+      - "AP_HW_MODE={ap_hw_mode}"
+      - "AP_CHANNEL_WIDTH={ap_channel_width}"
+      - "AP_IP={ap_ip}"
+      - "AP_SUBNET={ap_subnet}"
+      - "AP_SECURITY={ap_security}"
+      - "ROUTING_TABLE={routing_table}"
+      - "COUNTRY={id}"
 {uplink_env}{wifi_ap_dep}    restart: unless-stopped
 "#,
             id = stack.id,
-            ap_iface = stack.ap_iface,
-            ssid = stack.ssid,
-            password = stack.password,
+            ap_iface = escape_env(&stack.ap_iface),
+            ssid = escape_env(&stack.ssid),
+            password = escape_env(&stack.password),
             ap_channel = stack.ap_channel,
-            ap_hw_mode = normalized_hw_mode,
+            ap_hw_mode = escape_env(&normalized_hw_mode),
             ap_channel_width = stack.ap_channel_width,
-            ap_ip = get_gateway_ip(&stack.subnet),
-            ap_subnet = stack.subnet,
-            ap_security = stack.ap_security,
+            ap_ip = escape_env(&get_gateway_ip(&stack.subnet)),
+            ap_subnet = escape_env(&stack.subnet),
+            ap_security = escape_env(&stack.ap_security),
             routing_table = stack.routing_table,
             uplink_env = uplink_env,
             wifi_ap_dep = wifi_ap_dep,
@@ -486,9 +489,43 @@ pub fn resolve_location_env(stack: &Stack) -> String {
     }
 }
 
+/// The ID names directories and containers.
+pub fn is_valid_stack_id(id: &str) -> bool {
+    !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// Escapes a value for use inside a double-quoted entry of the generated Compose file, so that a
+/// network name or password cannot add YAML of its own or be expanded by Compose.
+fn escape_env(value: &str) -> String {
+    let quoted = serde_json::Value::from(value).to_string();
+    quoted[1..quoted.len() - 1].replace('$', "$$")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hostile_values_cannot_add_to_the_compose_file() {
+        let root = std::env::temp_dir().join(format!("ap-compose-{}", std::process::id()));
+        let docker = DockerManager::new(&root, "/host");
+        let mut stack: Stack = serde_json::from_value(serde_json::json!({
+            "id": "hostile", "password": "pa\"ss$HOME #x: y", "ap_iface": "wlan0", "vpn_type": "wireguard",
+            "vpn_country": "india", "subnet": "192.168.60.0/24", "routing_table": 100,
+            "ap_channel": 6, "ap_hw_mode": "g", "ap_channel_width": 20, "ap_security": "wpa2",
+            "ssid": "net\n    volumes:\n      - /:/host"
+        }))
+        .unwrap();
+        docker.generate_compose_file(&stack, &Credentials { openvpn_user: None, openvpn_password: None, wireguard_private_key: None }).unwrap();
+        let text = fs::read_to_string(root.join("country/hostile/docker-compose.yaml")).unwrap();
+        assert!(text.contains(r#"- "AP_SSID=net\n    volumes:\n      - /:/host""#));
+        assert!(text.contains(r#"- "AP_PASSWORD=pa\"ss$$HOME #x: y""#));
+        assert!(!text.lines().any(|l| l.trim() == "- /:/host"));
+
+        stack.id = "../escape".into();
+        assert!(docker.generate_compose_file(&stack, &Credentials { openvpn_user: None, openvpn_password: None, wireguard_private_key: None }).is_err());
+        fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn test_resolve_location_env_country_only() {

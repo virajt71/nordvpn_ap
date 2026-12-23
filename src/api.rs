@@ -352,6 +352,10 @@ async fn create_stack(
         Err(e) => return (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e }))).into_response(),
     };
 
+    if !crate::docker::is_valid_stack_id(&input.id) {
+        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "Stack ID may only contain letters, numbers, - and _" }))).into_response();
+    }
+
     // Check if ID already exists
     if stacks.iter().any(|s| s.id == input.id) {
         return (StatusCode::BAD_REQUEST, Json(json!({ "error": format!("Stack ID '{}' already exists", input.id) }))).into_response();
@@ -890,13 +894,9 @@ pub struct SavedPasswordQuery {
 async fn check_saved_wifi_password(
     Query(query): Query<SavedPasswordQuery>,
 ) -> impl IntoResponse {
-    let saved_opt = wifi::get_saved_wifi_password(&query.ssid);
-    Json(json!({
-        "ssid": query.ssid,
-        "is_saved": saved_opt.is_some(),
-        "has_password": saved_opt.is_some(),
-        "password": saved_opt,
-    }))
+    // Only report whether one exists: the stored Wi-Fi password never leaves the server.
+    let is_saved = wifi::get_saved_wifi_password(&query.ssid).is_some();
+    Json(json!({ "ssid": query.ssid, "is_saved": is_saved }))
 }
 
 async fn list_wifi_interfaces() -> impl IntoResponse {
