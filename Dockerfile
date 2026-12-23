@@ -17,11 +17,12 @@ COPY src ./src
 RUN touch src/main.rs && cargo build --release
 
 # Final runtime image
-FROM alpine:3.20
+FROM alpine:3.25
 
-# Install runtime dependencies: docker client, compose plugin, wifi & routing tools
-# hadolint ignore=DL3018
-RUN apk add --no-cache \
+# Install runtime dependencies: docker client, compose plugin, wifi & routing tools.
+# The upgrade takes security fixes published after the base image was built.
+# hadolint ignore=DL3017,DL3018
+RUN apk upgrade --no-cache && apk add --no-cache \
     docker-cli \
     docker-cli-compose \
     iw \
