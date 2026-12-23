@@ -391,11 +391,10 @@ async fn create_stack(
         if ap_hw_mode == "g" || ap_hw_mode == "b" || ap_hw_mode.is_empty() {
             ap_hw_mode = "a".to_string();
         }
-    } else if ap_channel > 0 {
-        if ap_hw_mode == "a" || ap_hw_mode == "ac" {
+    } else if ap_channel > 0
+        && (ap_hw_mode == "a" || ap_hw_mode == "ac") {
             ap_hw_mode = "g".to_string();
         }
-    }
 
     let mode = input.mode.unwrap_or_else(|| "ap".to_string());
     let mut vpn_enabled = input.vpn_enabled.unwrap_or(true);
@@ -611,11 +610,10 @@ async fn update_stack(
         if updated.ap_hw_mode == "g" || updated.ap_hw_mode == "b" || updated.ap_hw_mode.is_empty() {
             updated.ap_hw_mode = "a".to_string();
         }
-    } else if updated.ap_channel > 0 {
-        if updated.ap_hw_mode == "a" || updated.ap_hw_mode == "ac" {
+    } else if updated.ap_channel > 0
+        && (updated.ap_hw_mode == "a" || updated.ap_hw_mode == "ac") {
             updated.ap_hw_mode = "g".to_string();
         }
-    }
 
     if updated.mode == "repeater" {
         updated.vpn_enabled = false;

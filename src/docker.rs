@@ -96,11 +96,11 @@ impl DockerManager {
                 id = stack.id,
                 host_stack_dir = host_stack_dir,
                 vpn_type = escape_env(&stack.vpn_type),
-                vpn_user = escape_env(&vpn_user),
-                vpn_pass = escape_env(&vpn_pass),
-                wg_key = escape_env(&wg_key),
+                vpn_user = escape_env(vpn_user),
+                vpn_pass = escape_env(vpn_pass),
+                wg_key = escape_env(wg_key),
                 location_env = escape_env(&location_env),
-                firewall_outbound_subnets = escape_env(&firewall_outbound_subnets),
+                firewall_outbound_subnets = escape_env(firewall_outbound_subnets),
             ));
 
             if stack.adguard_dns.trim().is_empty() {
