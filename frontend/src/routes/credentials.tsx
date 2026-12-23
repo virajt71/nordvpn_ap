@@ -1,10 +1,11 @@
 import { createFileRoute } from '@tanstack/react-router';
 import { useEffect, useState, type FormEvent } from 'react';
-import { Eye, EyeOff, KeyRound, LockKeyhole, Save, ShieldCheck } from 'lucide-react';
+import { Check, Eye, EyeOff, Save } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { OfflineNotice, PageHeading } from '@/components/vpn-shell';
 import { useVpn } from '@/components/vpn-provider';
 import type { Credentials } from '@/lib/vpn';
+import { copyToClipboard } from '@/lib/clipboard';
 
 export const Route = createFileRoute('/credentials')({
   head: () => ({
@@ -31,6 +32,9 @@ function CredentialsPage() {
   });
   const [visible, setVisible] = useState<Record<string, boolean>>({});
   const [busy, setBusy] = useState(false);
+  // Stored secrets fetched on demand; dropped again on Hide and after saving.
+  const [revealed, setRevealed] = useState<Record<string, string>>({});
+  const [copied, setCopied] = useState('');
   const [error, setError] = useState('');
 
   useEffect(() => {
@@ -40,6 +44,35 @@ function CredentialsPage() {
         .catch(caught => setError(caught instanceof Error ? caught.message : 'Could not load credential status.'));
     }
   }, [health?.status, request]);
+
+  const fetchStored = async (field: string) =>
+    (await request<{ value: string }>('/credentials/reveal', { method: 'POST', body: JSON.stringify({ field }) })).value;
+
+  const toggleStored = async (field: string) => {
+    if (revealed[field] !== undefined) {
+      setRevealed(({ [field]: _, ...rest }) => rest);
+      return;
+    }
+    setError('');
+    try {
+      const value = await fetchStored(field);
+      setRevealed(r => ({ ...r, [field]: value }));
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Could not show the stored value.');
+    }
+  };
+
+  const copyStored = async (field: string) => {
+    setError('');
+    try {
+      const ok = await copyToClipboard(revealed[field] ?? (await fetchStored(field)));
+      if (!ok) throw new Error('Failed to copy to clipboard.');
+      setCopied(field);
+      window.setTimeout(() => setCopied(''), 2000);
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Could not copy the stored value.');
+    }
+  };
 
   const save = async (event: FormEvent) => {
     event.preventDefault();
@@ -57,6 +90,7 @@ function CredentialsPage() {
       await request('/credentials', { method: 'PATCH', body: JSON.stringify(payload) });
       setStatus(await request<Credentials>('/credentials'));
       setValues({ nordvpn_token: '', wireguard_private_key: '', openvpn_user: '', openvpn_password: '' });
+      setRevealed({});
       notify('VPN credentials updated successfully.');
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : 'Could not save credentials.');
@@ -65,122 +99,105 @@ function CredentialsPage() {
     }
   };
 
-  const renderField = (key: keyof typeof values, label: string, hint: string, configured?: boolean) => (
+  // Text input for a new value; the eye only unmasks what is being typed.
+  const renderInput = (key: keyof typeof values, label: string, placeholder: string) => (
     <div className="space-y-1.5">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <label className="label text-xs" htmlFor={key}>{label}</label>
-        <span
-          className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-medium ${
-            configured ? 'bg-success/15 text-success' : 'bg-muted text-muted-foreground'
-          }`}
-        >
-          {configured ? 'Configured' : 'Not Set'}
-        </span>
-      </div>
-
-      <div className="relative">
+      <label className="block text-[13px] text-muted-foreground" htmlFor={key}>{label}</label>
+      <div className="flex gap-1.5">
         <input
           id={key}
-          className="field pr-10 text-xs font-mono"
+          className="field min-w-0 font-mono"
           autoComplete="off"
-          type={visible[key] ? 'text' : key === 'openvpn_user' ? 'text' : 'password'}
+          type={visible[key] || key === 'openvpn_user' ? 'text' : 'password'}
           value={values[key]}
           onChange={e => setValues(v => ({ ...v, [key]: e.target.value }))}
-          placeholder={configured ? '•••••••••••••••• (Leave blank to keep current)' : `Enter ${label.toLowerCase()}`}
+          placeholder={placeholder}
         />
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          className="absolute right-1 top-1 size-8 text-muted-foreground hover:text-foreground"
-          title={visible[key] ? 'Hide' : 'Show'}
-          aria-label={visible[key] ? 'Hide' : 'Show'}
-          onClick={() => setVisible(v => ({ ...v, [key]: !v[key] }))}
-        >
-          {visible[key] ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
-        </Button>
+        {values[key] && key !== 'openvpn_user' && (
+          <Button type="button" variant="outline" size="icon" aria-label={visible[key] ? `Hide typed ${label}` : `Show typed ${label}`} onClick={() => setVisible(v => ({ ...v, [key]: !v[key] }))}>
+            {visible[key] ? <EyeOff /> : <Eye />}
+          </Button>
+        )}
       </div>
-
-      <p className="text-[11px] text-muted-foreground">{hint}</p>
     </div>
   );
 
+  const renderStored = (field: keyof typeof values, label: string, configured?: boolean) => (
+    <div className="space-y-2">
+      <div className="flex items-center justify-between gap-3">
+        <span className="text-sm font-semibold">{label}</span>
+        <span className={`text-[13px] ${configured ? 'text-success' : 'text-warning'}`}>
+          {status ? (configured ? 'Stored' : 'Not set') : '—'}
+        </span>
+      </div>
+      {configured && (
+        <div className="flex flex-wrap items-center gap-2 rounded-lg bg-background py-2 pl-4 pr-2">
+          <span className="min-w-0 flex-1 basis-56 break-all font-mono text-sm">{revealed[field] ?? '••••••••••••••••'}</span>
+          <Button type="button" variant="outline" aria-label={`${revealed[field] === undefined ? 'Show' : 'Hide'} stored ${label}`} onClick={() => void toggleStored(field)}>
+            {revealed[field] === undefined ? 'Show' : 'Hide'}
+          </Button>
+          <Button type="button" variant="outline" aria-label={`Copy stored ${label}`} onClick={() => void copyStored(field)}>
+            {copied === field ? <><Check className="text-success" /> Copied</> : 'Copy'}
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+
+  const hasKey = status?.has_wireguard_private_key;
+
   return (
-    <div className="max-w-3xl space-y-6">
+    <div className="max-w-5xl space-y-6">
       <PageHeading
-        eyebrow="Settings / Security"
-        title="VPN Credentials"
-        description="NordVPN account secrets and WireGuard private keys used by client access point tunnels."
+        title="VPN credentials"
+        description="Used by every access point that tunnels through NordVPN. Stored secrets stay hidden until you press Show."
       />
 
       <OfflineNotice />
 
-      <div className="flex items-center gap-2.5 rounded-md border border-border bg-secondary/20 p-3 text-xs text-muted-foreground">
-        <LockKeyhole className="size-4 text-primary shrink-0" />
-        <span>Stored credentials are secure and never transmitted back to the browser. Leave fields blank to keep existing values.</span>
-      </div>
-
       <form onSubmit={save} className="space-y-6">
-        {/* ─── NordVPN & WireGuard ────────────────────────────────────────── */}
-        <section className="surface p-5 space-y-4">
-          <div className="flex items-center justify-between border-b border-border/60 pb-3">
-            <div className="flex items-center gap-2 font-mono text-xs font-semibold text-foreground">
-              <KeyRound className="size-4 text-primary" />
-              <span>NordVPN / WireGuard (NordLynx)</span>
+        <div className="grid items-start gap-4 lg:grid-cols-2">
+          {/* ─── NordVPN & WireGuard ──────────────────────────────────────── */}
+          <section className="surface space-y-5 p-6">
+            <div>
+              <h2 className="text-lg font-semibold">WireGuard</h2>
+              <p className="mt-1 text-sm text-muted-foreground">NordLynx. Recommended.</p>
             </div>
-            <span className="text-[10px] font-mono text-success bg-success/10 px-2 py-0.5 rounded">
-              Recommended Protocol
-            </span>
-          </div>
-
-          <div className="grid gap-4 md:grid-cols-2">
-            {renderField(
-              'nordvpn_token',
-              'NordVPN Access Token',
-              'Saving a token prompts the service to automatically retrieve and store your WireGuard private key.'
-            )}
-            {renderField(
-              'wireguard_private_key',
-              'WireGuard Private Key',
-              'Direct base64 private key required for NordLynx encrypted tunnel connections.',
-              status?.has_wireguard_private_key
-            )}
-          </div>
-        </section>
-
-        {/* ─── OpenVPN Credentials ────────────────────────────────────────── */}
-        <section className="surface p-5 space-y-4">
-          <div className="flex items-center justify-between border-b border-border/60 pb-3">
-            <div className="flex items-center gap-2 font-mono text-xs font-semibold text-foreground">
-              <ShieldCheck className="size-4 text-muted-foreground" />
-              <span>OpenVPN Service Credentials</span>
+            {renderStored('wireguard_private_key', 'Private key', hasKey)}
+            <div className="space-y-3 border-t border-border pt-4">
+              {renderInput(
+                'nordvpn_token',
+                `${hasKey ? 'Replace it with' : 'Add it with'} a NordVPN access token (the key is fetched for you)`,
+                'Paste access token',
+              )}
+              <details>
+                <summary className="cursor-pointer py-2 text-sm text-primary">Paste a private key instead</summary>
+                <div className="pt-1">{renderInput('wireguard_private_key', 'New private key', 'Base64 key')}</div>
+              </details>
             </div>
-            <span className="text-[10px] font-mono text-muted-foreground bg-secondary px-2 py-0.5 rounded">
-              Fallback Protocol
-            </span>
-          </div>
+          </section>
 
-          <div className="grid gap-4 md:grid-cols-2">
-            {renderField(
-              'openvpn_user',
-              'OpenVPN Username',
-              'Service credentials username from your NordVPN dashboard.',
-              status?.has_openvpn_user
-            )}
-            {renderField(
-              'openvpn_password',
-              'OpenVPN Password',
-              'Service credentials password from your NordVPN dashboard.',
-              status?.has_openvpn_password
-            )}
-          </div>
-        </section>
+          {/* ─── OpenVPN Credentials ──────────────────────────────────────── */}
+          <section className="surface space-y-5 p-6">
+            <div>
+              <h2 className="text-lg font-semibold">OpenVPN</h2>
+              <p className="mt-1 text-sm text-muted-foreground">Fallback. Service credentials from your NordVPN dashboard.</p>
+            </div>
+            {renderStored('openvpn_user', 'Service username', status?.has_openvpn_user)}
+            {renderStored('openvpn_password', 'Service password', status?.has_openvpn_password)}
+            <div className="space-y-3 border-t border-border pt-4">
+              {renderInput('openvpn_user', 'New username', status?.has_openvpn_user ? 'Leave blank to keep' : 'Enter service username')}
+              {renderInput('openvpn_password', 'New password', status?.has_openvpn_password ? 'Leave blank to keep' : 'Enter service password')}
+            </div>
+          </section>
+        </div>
 
-        {error && <p role="alert" className="text-xs text-warning">{error}</p>}
+        {error && <p role="alert" className="text-sm text-warning">{error}</p>}
 
-        <div className="flex justify-end pt-2">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <span className="text-sm text-muted-foreground">Blank fields keep what is stored.</span>
           <Button type="submit" disabled={!health || busy}>
-            <Save className="size-4" /> {busy ? 'Saving…' : 'Save Credentials'}
+            <Save /> {busy ? 'Saving…' : 'Save changes'}
           </Button>
         </div>
       </form>

@@ -11,6 +11,7 @@ use tracing::{info, warn};
 use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 
 mod api;
+mod auth;
 mod config;
 mod docker;
 mod wifi;
@@ -38,6 +39,19 @@ async fn main() {
         }
     }
     info!("Project Root detected: {:?}", project_root);
+
+    // `ap-manager reset-password` removes the login, then exits without starting a server.
+    if env::args().nth(1).as_deref() == Some("reset-password") {
+        match auth::reset(&project_root) {
+            Ok(true) => println!("Login removed. Open the web app to create a new one."),
+            Ok(false) => println!("No login was set up. Open the web app to create one."),
+            Err(e) => {
+                eprintln!("Could not remove the login: {}", e);
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
 
     // Get HOST_PROJECT_DIR environment variable (with docker inspect auto-detection fallback)
     let mut host_project_dir_defaulted = false;
@@ -99,13 +113,13 @@ async fn main() {
 
     info!("Static directory: {:?}", static_dir);
 
-    let api_token = std::env::var("AP_API_TOKEN").ok().filter(|s| !s.trim().is_empty());
-    if api_token.is_none() {
-        warn!("AP_API_TOKEN not set — /api endpoints are unauthenticated. Set it to require a bearer token.");
+    let auth = Arc::new(auth::Auth::new(&project_root, state.config_manager.clone()));
+    if !auth::account_path(&project_root).exists() {
+        warn!("No login yet — the first visitor to the web app creates it. Do that now.");
     }
 
     // Create routes
-    let app = api::create_router(state, api_token)
+    let app = api::create_router(state, auth)
         .layer(cors)
         .layer(tower_http::trace::TraceLayer::new_for_http())
         .nest_service("/static", ServeDir::new(&static_dir))

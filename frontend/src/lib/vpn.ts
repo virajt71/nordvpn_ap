@@ -35,18 +35,24 @@ export type ScannedAccessPoint = {
   is_saved?: boolean;
 };
 
-export async function vpnRequest<T>(path: string, token: string, options: RequestInit = {}): Promise<T> {
+/** Fired when the server rejects the session, so the sign-in screen can take over. */
+export const UNAUTHORIZED_EVENT = 'ap-unauthorized';
+
+export async function vpnRequest<T>(path: string, options: RequestInit = {}): Promise<T> {
   let response: Response;
   try {
     response = await fetch(`/api${path}`, {
       ...options,
       cache: 'no-store',
-      headers: { ...(options.body ? { 'Content-Type': 'application/json' } : {}), ...(token ? { Authorization: `Bearer ${token}` } : {}), ...options.headers },
+      headers: { ...(options.body ? { 'Content-Type': 'application/json' } : {}), ...options.headers },
     });
   } catch {
     throw new Error('Cannot reach the Rust service. Open this interface from your Rust server.');
   }
-  if (response.status === 401) throw new Error('API token required or incorrect. Enter the AP_API_TOKEN to reconnect.');
+  if (response.status === 401) {
+    window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
+    throw new Error('Sign in required.');
+  }
   const contentType = response.headers.get('content-type') || '';
   if (!contentType.includes('application/json')) throw new Error('Rust API unavailable at this address. Serve this interface from the Rust server.');
   const data = await response.json();

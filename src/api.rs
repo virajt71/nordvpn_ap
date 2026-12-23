@@ -1,13 +1,14 @@
+use crate::auth::{self, Auth};
 use crate::config::{ConfigManager, Stack};
 use crate::docker::DockerManager;
 use crate::wifi;
 use axum::{
     extract::{
         ws::{Message, WebSocket, WebSocketUpgrade},
-        Path, Query, Request, State,
+        Path, Query, State,
     },
     http::{header, StatusCode},
-    middleware::{self, Next},
+    middleware,
     response::IntoResponse,
     routing::{get, post},
     Json, Router,
@@ -194,34 +195,6 @@ async fn add_security_headers(
 }
 
 
-// ponytail: bearer gate is opt-in via AP_API_TOKEN; when unset we pass through (dev) so the
-// service isn't bricked. prod upgrade path: return 401 instead of `true` in the None branch.
-async fn require_auth(
-    State(token): State<Option<String>>,
-    req: Request,
-    next: Next,
-) -> axum::response::Response {
-    let authorized = match &token {
-        Some(expected) => req
-            .headers()
-            .get(header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .map(|v| v == format!("Bearer {}", expected))
-            .unwrap_or(false),
-        None => true,
-    };
-    if authorized {
-        next.run(req).await
-    } else {
-        (
-            StatusCode::UNAUTHORIZED,
-            [(header::WWW_AUTHENTICATE, "Bearer")],
-            "missing or invalid bearer token",
-        )
-            .into_response()
-    }
-}
-
 pub fn start_8h_reconnect_scheduler(state: AppState) {
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(std::time::Duration::from_secs(60));
@@ -272,7 +245,7 @@ pub fn start_8h_reconnect_scheduler(state: AppState) {
     });
 }
 
-pub fn create_router(state: AppState, api_token: Option<String>) -> Router {
+pub fn create_router(state: AppState, auth: Arc<Auth>) -> Router {
     start_8h_reconnect_scheduler(state.clone());
 
     let api_routes = Router::new()
@@ -285,6 +258,7 @@ pub fn create_router(state: AppState, api_token: Option<String>) -> Router {
         .route("/stacks/:id/logs", get(get_stack_logs))
         // Credentials routes
         .route("/credentials", get(get_credentials).patch(update_credentials))
+        .route("/credentials/reveal", post(reveal_credential))
         // Utils routes
         .route("/wifi/interfaces", get(list_wifi_interfaces))
         .route("/wifi/scan", get(scan_wifi_networks))
@@ -294,10 +268,16 @@ pub fn create_router(state: AppState, api_token: Option<String>) -> Router {
         .route("/rfkill/unblock", post(unblock_rfkill))
         .route("/health", get(get_health));
 
-    let api_routes = api_routes.layer(middleware::from_fn_with_state(api_token, require_auth));
+    let api_routes = api_routes
+        .layer(middleware::from_fn_with_state(auth.clone(), auth::require_session))
+        .nest("/auth", auth::routes(auth.clone()));
 
     Router::new()
-        .route("/ws/stacks", get(stream_stacks))
+        // The browser sends the session cookie with the WebSocket handshake.
+        .route(
+            "/ws/stacks",
+            get(stream_stacks).layer(middleware::from_fn_with_state(auth, auth::require_session)),
+        )
         .nest("/api", api_routes)
         .layer(middleware::from_fn(add_security_headers))
         .with_state(state)
@@ -861,6 +841,30 @@ async fn update_credentials(
     }
 
     Json(json!({ "success": true })).into_response()
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RevealCredentialInput {
+    pub field: String,
+}
+
+// Returns one stored secret on explicit request. Kept out of GET /credentials so it is only
+// sent when the user presses Show. Requires a signed-in session like the rest of /api.
+async fn reveal_credential(
+    State(state): State<AppState>,
+    Json(input): Json<RevealCredentialInput>,
+) -> impl IntoResponse {
+    let creds = state.config_manager.load_credentials();
+    let value = match input.field.as_str() {
+        "wireguard_private_key" => creds.wireguard_private_key,
+        "openvpn_user" => creds.openvpn_user,
+        "openvpn_password" => creds.openvpn_password,
+        _ => return (StatusCode::BAD_REQUEST, Json(json!({ "error": "Unknown credential field" }))).into_response(),
+    };
+    match value.filter(|v| !v.is_empty()) {
+        Some(value) => ([(header::CACHE_CONTROL, "no-store")], Json(json!({ "value": value }))).into_response(),
+        None => (StatusCode::NOT_FOUND, Json(json!({ "error": "Nothing stored for this field" }))).into_response(),
+    }
 }
 
 // ─── Utils Handlers ──────────────────────────────────────────────────────────

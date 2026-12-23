@@ -1,25 +1,18 @@
 import { Link, createFileRoute } from '@tanstack/react-router';
 import { useEffect, useState } from 'react';
 import {
-  Activity,
   AlertTriangle,
-  ArrowUpRight,
   Check,
   Copy,
-  Cpu,
   Eye,
   EyeOff,
   FileText,
-  KeyRound,
-  Network,
   Play,
   Plus,
   RadioTower,
   RotateCcw,
-  Shield,
   ShieldCheck,
   Square,
-  Terminal,
   Trash2,
   Wifi,
 } from 'lucide-react';
@@ -34,10 +27,11 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
-import { OfflineNotice, PageHeading, SectionTitle, StatusDot } from '@/components/vpn-shell';
+import { OfflineNotice, PageHeading, StatusDot } from '@/components/vpn-shell';
 import { useVpn } from '@/components/vpn-provider';
 import { StackForm } from '@/components/stack-form';
 import { StackLogs } from '@/components/stack-logs';
+import { TrafficPath } from '@/components/traffic-path';
 import type { Location, Stack } from '@/lib/vpn';
 import { copyToClipboard } from '@/lib/clipboard';
 
@@ -65,6 +59,7 @@ function Dashboard() {
   const [actionError, setActionError] = useState('');
   const [showPassword, setShowPassword] = useState<Record<string, boolean>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [filter, setFilter] = useState<'all' | 'running' | 'stopped'>('all');
 
   useEffect(() => {
     if (health) void request<Location[]>('/vpn/locations').then(setLocations).catch(() => setLocations([]));
@@ -100,338 +95,194 @@ function Dashboard() {
   const active = stacks.filter(s => s.status === 'running');
   const partial = stacks.filter(s => s.status === 'starting' || s.status === 'error');
   const repeaters = stacks.filter(s => s.mode === 'repeater');
-  const activeRepeaters = repeaters.filter(s => s.status === 'running');
+  const tunnels = active.filter(s => s.vpn_enabled && s.vpn_ip);
+  const visible = stacks.filter(s => filter === 'all' || (filter === 'running') === (s.status === 'running'));
+  const summary = health
+    ? `${active.length} of ${stacks.length} running · ${tunnels.length} VPN tunnel${tunnels.length === 1 ? '' : 's'} up · ${repeaters.length} repeater${repeaters.length === 1 ? '' : 's'}`
+    : 'Monitor and control your VPN network gateways.';
 
   return (
     <div className="space-y-6">
       <PageHeading
-        eyebrow="Dashboard / Live"
-        title="Operations Console"
-        description="Monitor and control your VPN network gateways."
+        title="Access points"
+        description={summary}
         action={
-          <div className="flex flex-wrap gap-2">
-            <Button onClick={() => setFormStack('new')} disabled={!health}>
-              <Plus className="size-4" /> New access point
-            </Button>
-          </div>
+          <Button onClick={() => setFormStack('new')} disabled={!health}>
+            <Plus className="size-4" /> New access point
+          </Button>
         }
       />
 
       <OfflineNotice />
-      {actionError && <div role="alert" className="border-l-2 border-warning bg-warning/10 px-4 py-3 text-sm text-warning">{actionError}</div>}
+      {actionError && <div role="alert" className="rounded-md border border-warning/30 bg-warning/10 px-4 py-3 text-sm text-warning">{actionError}</div>}
       {health?.host_project_dir_defaulted && (
-        <div role="alert" className="border-l-2 border-warning bg-warning/10 px-4 py-3 text-sm text-warning">
+        <div role="alert" className="rounded-md border border-warning/30 bg-warning/10 px-4 py-3 text-sm text-warning">
           HOST_PROJECT_DIR is not set on the host. New access points may fail to build or mount volumes.
         </div>
       )}
+      {!!partial.length && <p className="text-sm text-warning">{partial.length} stack{partial.length === 1 ? '' : 's'} not fully running.</p>}
 
-      <section className="surface p-5 md:p-6">
-        <SectionTitle icon={Activity} detail={health ? `${active.length} running · ${stacks.length} total` : undefined}>
-          Stack Statuses
-        </SectionTitle>
-        <div className="grid gap-3 md:grid-cols-3">
-          <div className="metric">
-            <span className="eyebrow">ACTIVE AP STACKS</span>
-            <div className="mt-3 font-mono text-3xl font-semibold">{health ? `${active.length} / ${stacks.length}` : '—'}</div>
-            <p className="mt-2 text-xs text-muted-foreground">Configured access points</p>
-          </div>
-          <div className="metric">
-            <span className="eyebrow">VPN TUNNELS</span>
-            <div className="mt-3 font-mono text-3xl font-semibold">{health ? active.filter(s => s.vpn_enabled && s.vpn_ip).length : '—'}</div>
-            <p className="mt-2 text-xs text-muted-foreground">Running stacks with a VPN IP</p>
-          </div>
-          <div className="metric">
-            <span className="eyebrow">REPEATER MODE</span>
-            <div className="mt-3 font-mono text-3xl font-semibold">{health ? `${activeRepeaters.length} / ${repeaters.length}` : '—'}</div>
-            <p className="mt-2 text-xs text-muted-foreground truncate" title={activeRepeaters[0]?.uplink_ssid ? `Extending "${activeRepeaters[0].uplink_ssid}" (${activeRepeaters[0].uplink_iface})` : undefined}>
-              {activeRepeaters[0]?.uplink_ssid
-                ? `Extending "${activeRepeaters[0].uplink_ssid}" (${activeRepeaters[0].uplink_iface})`
-                : repeaters.length > 0
-                ? `${repeaters.length} repeater stack configured`
-                : 'Wi-Fi range extender mode'}
-            </p>
-          </div>
+      {health && stacks.length > 0 && (
+        <div role="group" aria-label="Filter access points" className="flex flex-wrap gap-2">
+          {(['all', 'running', 'stopped'] as const).map(key => (
+            <button
+              key={key}
+              type="button"
+              aria-pressed={filter === key}
+              onClick={() => setFilter(key)}
+              className={`h-10 cursor-pointer rounded-full border px-4 text-sm ${filter === key ? 'border-primary bg-accent' : 'border-input hover:bg-accent'}`}
+            >
+              {{ all: 'All', running: 'Running', stopped: 'Not running' }[key]}
+            </button>
+          ))}
         </div>
-        {!!partial.length && <p className="mt-4 text-xs text-warning">{partial.length} stack{partial.length === 1 ? '' : 's'} not fully running.</p>}
-      </section>
+      )}
 
-      <section>
-        <SectionTitle icon={RadioTower} detail={health ? `${stacks.length} configured` : undefined}>
-          Access points
-        </SectionTitle>
-        {health && stacks.length === 0 ? (
-          <div className="border border-dashed border-border px-6 py-12 text-center">
-            <RadioTower className="mx-auto size-7 text-primary" />
-            <h3 className="mt-3 font-mono text-sm font-semibold">No access points yet</h3>
-            <p className="mt-2 text-sm text-muted-foreground">Create an access point to start routing Wi-Fi through your VPN.</p>
-            <Button className="mt-5" onClick={() => setFormStack('new')}><Plus className="size-4" /> New access point</Button>
-          </div>
-        ) : !health ? (
-          <div className="border border-dashed border-border px-6 py-10 text-sm text-muted-foreground">
-            {loading ? 'Loading access points…' : 'Connect your Rust service to view access points.'}
-          </div>
-        ) : (
-          <div className="grid gap-3 xl:grid-cols-2">
-            {stacks.map(stack => {
-              const isRunning = stack.status === 'running';
-              const isBusy = busy === stack.id;
+      {health && stacks.length === 0 ? (
+        <div className="rounded-xl border border-dashed border-border px-6 py-12 text-center">
+          <RadioTower className="mx-auto size-7 text-primary" />
+          <h2 className="mt-3 text-base font-semibold">No access points yet</h2>
+          <p className="mt-2 text-sm text-muted-foreground">Create an access point to start routing Wi-Fi through your VPN.</p>
+          <Button className="mt-5" onClick={() => setFormStack('new')}><Plus className="size-4" /> New access point</Button>
+        </div>
+      ) : !health ? (
+        <div className="rounded-xl border border-dashed border-border px-6 py-10 text-sm text-muted-foreground">
+          {loading ? 'Loading access points…' : 'Connect your Rust service to view access points.'}
+        </div>
+      ) : (
+        <div className="space-y-4">
+          {visible.length === 0 && <p className="text-sm text-muted-foreground">No access points match this filter.</p>}
+          {visible.map(stack => {
+            const isRunning = stack.status === 'running';
+            const isBusy = busy === stack.id;
 
-              return (
-                <article key={stack.id} className="surface p-4 md:p-5 flex flex-col justify-between gap-3">
-                  <div>
-                    {/* ─── Header: SSID, Mode, Status ──────────────────────── */}
-                    <div className="flex flex-wrap items-start justify-between gap-2.5">
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                          <StatusDot active={isRunning} />
-                          <h3 className="truncate font-mono text-sm font-bold text-foreground">{stack.ssid}</h3>
-                        </div>
-                        <div className="mt-0.5 pl-4 flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-muted-foreground">
-                          <span>{stack.id}</span>
-                          <span>·</span>
-                          <span className="text-foreground">AP: {stack.ap_iface}</span>
-                          {stack.mode !== 'ap' && stack.uplink_iface && (
-                            <>
-                              <span>·</span>
-                              <span className="text-primary">Uplink: {stack.uplink_iface}</span>
-                            </>
-                          )}
-                        </div>
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="rounded border border-primary/30 bg-primary/10 px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-wide text-primary">
-                          {stack.mode === 'repeater' ? 'Repeater' : 'AP'}
-                        </span>
-                        {stack.vpn_enabled && (stack.auto_reconnect_8h || stack.auto_reconnect_12h) && (
-                          <span
-                            className="rounded border border-primary/40 bg-primary/10 px-1.5 py-0.5 font-mono text-[9px] text-primary flex items-center gap-1"
-                            title="Auto-reconnects Gluetun tunnel every 8 hours"
-                          >
-                            <RotateCcw className="size-2.5" />
-                            <span>8h Reconnect</span>
-                          </span>
-                        )}
-                        {!stack.vpn_enabled && (
-                          <span className="rounded border border-border bg-secondary px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-wide text-muted-foreground">
-                            Direct NAT
-                          </span>
-                        )}
-                        <span className={`rounded border px-2 py-0.5 font-mono text-[10px] uppercase font-semibold ${
-                          isRunning
-                            ? 'border-success/30 bg-success/10 text-success'
-                            : stack.status === 'stopped'
-                            ? 'border-border text-muted-foreground'
-                            : 'border-warning/30 bg-warning/10 text-warning'
-                        }`}>
-                          {stack.status}
-                        </span>
-                      </div>
+            return (
+              <article key={stack.id} className="surface space-y-5 p-5 md:p-6">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-3">
+                      <h2 className="break-all text-xl font-semibold">{stack.ssid}</h2>
+                      <span className={`rounded-full px-3 py-0.5 text-[13px] font-semibold capitalize ${
+                        isRunning ? 'bg-success/15 text-success' : stack.status === 'stopped' ? 'bg-secondary text-muted-foreground' : 'bg-warning/15 text-warning'
+                      }`}>
+                        {stack.status}
+                      </span>
                     </div>
-
-                    {/* ─── Wi-Fi Key & Telemetry ───────────────────────────── */}
-                    <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-border/50 pt-2.5 text-xs font-mono">
-                      <div className="flex items-center gap-1.5 text-muted-foreground">
-                        <span>Password:</span>
-                        <span className="font-semibold text-foreground tracking-wider">
-                          {showPassword[stack.id] ? stack.password : '••••••••'}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => setShowPassword(p => ({ ...p, [stack.id]: !p[stack.id] }))}
-                          className="text-muted-foreground hover:text-foreground p-0.5"
-                          title={showPassword[stack.id] ? 'Hide password' : 'Show password'}
-                          aria-label={showPassword[stack.id] ? 'Hide password' : 'Show password'}
-                        >
-                          {showPassword[stack.id] ? <EyeOff className="size-3" /> : <Eye className="size-3" />}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => copyPassword(stack.id, stack.password)}
-                          className="text-muted-foreground hover:text-foreground p-0.5"
-                          title="Copy password"
-                          aria-label="Copy password"
-                        >
-                          {copiedId === stack.id ? <Check className="size-3 text-success" /> : <Copy className="size-3" />}
-                        </button>
-                      </div>
-
-                      <div className="flex items-center gap-2 text-muted-foreground text-[11px]">
-                        <span>IP: <strong className="text-foreground">{stack.vpn_ip || stack.subnet}</strong></span>
-                      </div>
-                    </div>
-
-                    {/* ─── Gateway / Route / Container Status ──────────────── */}
-                    <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-muted-foreground">
-                      <div className="flex items-center gap-1.5">
-                        <span className="text-foreground">
-                          {stack.vpn_enabled
-                            ? `${stack.vpn_type === 'wireguard' ? 'WireGuard' : 'OpenVPN'} · ${stack.vpn_city || stack.vpn_country || 'NordVPN'}`
-                            : 'Local Routing'}
-                        </span>
-                        {stack.adguard_dns && (
-                          <>
-                            <span>•</span>
-                            <span className="text-primary">AdGuard: {stack.adguard_dns}</span>
-                          </>
-                        )}
-                      </div>
-
-                      {stack.containers && stack.containers.length > 0 && (
-                        <div className="flex items-center gap-2 text-[10px]">
-                          {stack.containers.map(c => (
-                            <span key={c.name} className="flex items-center gap-1" title={`${c.name}: ${c.status}`}>
-                              <span className={`size-1.5 rounded-full ${c.status === 'running' ? 'bg-success' : 'bg-muted-foreground/60'}`} />
-                              <span>{c.name}</span>
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                    </div>
+                    <p className="mt-1.5 text-[13px] text-muted-foreground">
+                      {stack.mode === 'repeater' ? 'Repeater' : 'Access point'}
+                      {' · '}
+                      {stack.vpn_enabled ? (stack.vpn_type === 'wireguard' ? 'WireGuard' : 'OpenVPN') : 'Local routing, no VPN'}
+                      {stack.vpn_enabled && (stack.auto_reconnect_8h || stack.auto_reconnect_12h) && ' · reconnects every 8 h'}
+                      {' · '}<span className="font-mono">{stack.id}</span>
+                    </p>
                   </div>
 
-                  {/* ─── Actions Toolbar ─────────────────────────────────── */}
-                  <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-border/50 pt-3">
-                    {isRunning ? (
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        className="border-destructive/40 text-destructive hover:bg-destructive/10"
-                        disabled={isBusy}
-                        onClick={() => void run(stack.id, 'stop')}
-                      >
-                        <Square className="size-3.5 fill-current" /> Stop
-                      </Button>
-                    ) : (
-                      <Button
-                        size="sm"
-                        variant="default"
-                        disabled={isBusy}
-                        onClick={() => void run(stack.id, 'start')}
-                      >
-                        <Play className="size-3.5 fill-current" /> Start
-                      </Button>
-                    )}
-
-                    {isRunning && (
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        disabled={isBusy}
-                        onClick={() => void run(stack.id, 'restart')}
-                      >
-                        <RotateCcw className="size-3.5" /> Restart
-                      </Button>
-                    )}
-
-                    <Button size="sm" variant="outline" onClick={() => setFormStack(stack)}>Edit</Button>
-                    <Button size="sm" variant="outline" onClick={() => setLogsId(stack.id)}>
-                      <FileText className="size-3.5" /> Logs
-                    </Button>
-
+                  <div className="flex flex-wrap items-center gap-2 text-[13px]">
+                    <span className="text-muted-foreground">Password</span>
+                    <span className="min-w-28 break-all font-mono text-sm">{showPassword[stack.id] ? stack.password : '••••••••'}</span>
                     <Button
                       size="icon"
-                      variant="ghost"
-                      title={`Delete ${stack.id}`}
-                      aria-label={`Delete ${stack.id}`}
-                      disabled={isBusy}
-                      onClick={() => setDeleteConfirmStack(stack)}
-                      className="ml-auto text-destructive hover:bg-destructive/10"
+                      variant="outline"
+                      onClick={() => setShowPassword(p => ({ ...p, [stack.id]: !p[stack.id] }))}
+                      title={showPassword[stack.id] ? 'Hide password' : 'Show password'}
+                      aria-label={showPassword[stack.id] ? 'Hide password' : 'Show password'}
                     >
-                      <Trash2 className="size-4" />
+                      {showPassword[stack.id] ? <EyeOff /> : <Eye />}
+                    </Button>
+                    <Button size="icon" variant="outline" onClick={() => copyPassword(stack.id, stack.password)} title="Copy password" aria-label="Copy password">
+                      {copiedId === stack.id ? <Check className="text-success" /> : <Copy />}
                     </Button>
                   </div>
-                </article>
-              );
-            })}
-          </div>
-        )}
-      </section>
+                </div>
 
-      {/* ─── System Telemetry & Hardware Overview ─────────────────────────── */}
-      <div className="grid gap-4 lg:grid-cols-2">
-        <section className="surface p-4 md:p-5">
-          <div className="flex items-center justify-between pb-3 border-b border-border">
-            <div className="flex items-center gap-2 font-mono text-xs font-semibold">
-              <Wifi className="size-4 text-primary" />
-              <span>Wireless Hardware Radios</span>
-            </div>
-            <Link to="/interfaces" className="text-xs text-primary hover:underline font-mono">
-              Manage Hardware →
-            </Link>
-          </div>
+                <TrafficPath stack={stack} />
 
-          <div className="mt-3 divide-y divide-border/60">
+                <div className="flex flex-wrap items-center gap-2">
+                  {isRunning ? (
+                    <Button variant="outline" disabled={isBusy} onClick={() => void run(stack.id, 'stop')}>
+                      <Square className="fill-current" /> Stop
+                    </Button>
+                  ) : (
+                    <Button disabled={isBusy} onClick={() => void run(stack.id, 'start')}>
+                      <Play className="fill-current" /> Start
+                    </Button>
+                  )}
+                  {isRunning && (
+                    <Button variant="outline" disabled={isBusy} onClick={() => void run(stack.id, 'restart')}>
+                      <RotateCcw /> Restart
+                    </Button>
+                  )}
+                  <Button variant="outline" onClick={() => setLogsId(stack.id)}><FileText /> Logs</Button>
+                  <Button variant="outline" onClick={() => setFormStack(stack)}>Edit</Button>
+
+                  {!!stack.containers?.length && (
+                    <div className="ml-2 flex flex-wrap items-center gap-3 text-[13px] text-muted-foreground">
+                      {stack.containers.map(c => (
+                        <span key={c.name} className="flex items-center gap-1.5" title={`${c.name}: ${c.status}`}>
+                          <StatusDot active={c.status === 'running'} />
+                          {c.name}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+
+                  <Button
+                    variant="ghost"
+                    disabled={isBusy}
+                    aria-label={`Delete ${stack.id}`}
+                    onClick={() => setDeleteConfirmStack(stack)}
+                    className="ml-auto text-destructive hover:bg-destructive/10 hover:text-destructive"
+                  >
+                    <Trash2 /> Delete
+                  </Button>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      )}
+
+      <div className="grid gap-4 lg:grid-cols-3">
+        <section className="surface p-5 lg:col-span-2">
+          <div className="flex items-center justify-between gap-3">
+            <h2 className="flex items-center gap-2 text-base font-semibold"><Wifi className="size-4 text-primary" /> Wi-Fi radios</h2>
+            <Link to="/interfaces" className="text-sm text-primary hover:underline">Manage radios</Link>
+          </div>
+          <div className="mt-2 divide-y divide-border">
+            {interfaces.length === 0 && <p className="py-3 text-sm text-muted-foreground">No radios detected.</p>}
             {interfaces.map(iface => {
               const boundStack = stacks.find(s => s.ap_iface === iface.name);
-              const isUplink = stacks.find(s => s.mode !== 'ap' && s.uplink_iface === iface.name);
-
+              const uplinkStack = stacks.find(s => s.mode !== 'ap' && s.uplink_iface === iface.name);
               return (
-                <div key={iface.name} className="flex items-center justify-between py-2.5 text-xs font-mono">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <StatusDot active={iface.supports_ap} />
-                    <span className="font-bold text-foreground">{iface.name}</span>
-                    <span className="text-[11px] text-muted-foreground truncate hidden sm:inline">
-                      {iface.vendor_model}
-                    </span>
+                <div key={iface.name} className="flex flex-wrap items-center justify-between gap-2 py-3 text-sm">
+                  <div className="flex min-w-0 items-center gap-3">
+                    <span className="font-mono font-semibold">{iface.name}</span>
+                    <span className="truncate text-muted-foreground">{iface.vendor_model}</span>
                   </div>
-
-                  <div className="flex items-center gap-2 shrink-0">
-                    {boundStack ? (
-                      <span className="rounded bg-primary/15 px-1.5 py-0.5 text-[10px] text-primary font-semibold">
-                        AP: {boundStack.id}
-                      </span>
-                    ) : isUplink ? (
-                      <span className="rounded bg-secondary px-1.5 py-0.5 text-[10px] text-foreground">
-                        Uplink: {isUplink.id}
-                      </span>
-                    ) : (
-                      <span className="text-[10px] text-muted-foreground">Available</span>
-                    )}
-                    <span className="text-[10px] text-muted-foreground hidden md:inline">
-                      Ch {iface.default_channel} ({iface.default_width}MHz)
-                    </span>
-                  </div>
+                  <span className={boundStack || uplinkStack || !iface.supports_ap ? '' : 'text-success'}>
+                    {boundStack ? boundStack.ssid : uplinkStack ? `Uplink for ${uplinkStack.ssid}` : iface.supports_ap ? 'Free to use' : 'Station only'}
+                  </span>
                 </div>
               );
             })}
           </div>
         </section>
 
-        <section className="surface p-4 md:p-5">
-          <div className="flex items-center justify-between pb-3 border-b border-border">
-            <div className="flex items-center gap-2 font-mono text-xs font-semibold">
-              <ShieldCheck className="size-4 text-success" />
-              <span>Gateway & Security Subsystems</span>
-            </div>
-            <Link to="/credentials" className="text-xs text-primary hover:underline font-mono">
-              VPN Settings →
-            </Link>
+        <section className="surface p-5">
+          <div className="flex items-center justify-between gap-3">
+            <h2 className="flex items-center gap-2 text-base font-semibold"><ShieldCheck className="size-4 text-success" /> Gateway</h2>
+            <Link to="/credentials" className="text-sm text-primary hover:underline">VPN settings</Link>
           </div>
-
-          <div className="mt-3 space-y-2.5 text-xs font-mono">
-            <div className="flex items-center justify-between rounded-md border border-border/60 bg-secondary/20 p-2.5">
-              <span className="text-muted-foreground">Docker Engine Socket</span>
-              <span className={`flex items-center gap-1.5 font-medium ${health?.docker_socket_reachable ? 'text-success' : 'text-warning'}`}>
-                <span className={`size-1.5 rounded-full ${health?.docker_socket_reachable ? 'bg-success' : 'bg-warning'}`} />
-                {health?.docker_socket_reachable ? 'Connected & Healthy' : 'Unreachable'}
-              </span>
+          <dl className="mt-3 space-y-3 text-sm">
+            <div>
+              <dt className="text-muted-foreground">Docker socket</dt>
+              <dd className={health?.docker_socket_reachable ? 'text-success' : 'text-warning'}>{health?.docker_socket_reachable ? 'Connected' : 'Unreachable'}</dd>
             </div>
-
-            <div className="flex items-center justify-between rounded-md border border-border/60 bg-secondary/20 p-2.5">
-              <span className="text-muted-foreground">VPN Tunnel Subsystem</span>
-              <span className="text-foreground">NordLynx / WireGuard & OpenVPN</span>
-            </div>
-
-            <div className="flex items-center justify-between rounded-md border border-border/60 bg-secondary/20 p-2.5">
-              <span className="text-muted-foreground">DNS Interception & DoT Filter</span>
-              <span className="text-foreground">Port 53 redirect · Port 853 TCP reset</span>
-            </div>
-          </div>
+            <div><dt className="text-muted-foreground">VPN tunnels</dt><dd>NordLynx / WireGuard and OpenVPN</dd></div>
+            <div><dt className="text-muted-foreground">DNS filtering</dt><dd>Port 53 redirect, port 853 TCP reset</dd></div>
+          </dl>
         </section>
       </div>
-
-
 
       {formStack && <StackForm stack={formStack === 'new' ? undefined : formStack} locations={locations} onClose={() => setFormStack(null)} />}
       {logsId && <StackLogs id={logsId} onClose={() => setLogsId(null)} />}

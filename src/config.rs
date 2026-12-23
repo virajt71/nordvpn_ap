@@ -74,7 +74,7 @@ impl ConfigManager {
         }
     }
 
-    fn secure_write(&self, path: &Path, content: &str) -> Result<(), String> {
+    pub(crate) fn secure_write(&self, path: &Path, content: &str) -> Result<(), String> {
         fs::write(path, content).map_err(|e| format!("Failed to write file {:?}: {}", path, e))?;
         #[cfg(unix)]
         {

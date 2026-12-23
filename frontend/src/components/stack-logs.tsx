@@ -89,7 +89,7 @@ export function StackLogs({ id, onClose }: { id: string; onClose: () => void }) 
               <h2 className="font-mono text-base font-bold text-foreground">
                 Container Logs: {id} {isRepeater ? '(Repeater AP)' : ''}
               </h2>
-              <p className="text-[11px] text-muted-foreground font-mono">
+              <p className="text-xs text-muted-foreground font-mono">
                 Auto-refreshes every 5s · Tail: 150 lines
               </p>
             </div>

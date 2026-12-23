@@ -3,7 +3,7 @@ import { vpnRequest, type Health, type Stack, type WifiInterface } from '@/lib/v
 
 type VpnContextValue = {
   stacks: Stack[]; interfaces: WifiInterface[]; health: Health | null; loading: boolean;
-  error: string; token: string; setToken: (value: string) => void;
+  error: string;
   refresh: () => Promise<void>; notify: (message: string) => void; notice: string;
   request: <T>(path: string, options?: RequestInit) => Promise<T>;
 };
@@ -15,9 +15,8 @@ export function VpnProvider({ children }: { children: ReactNode }) {
   const [health, setHealth] = useState<Health | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [token, setToken] = useState('');
   const [notice, setNotice] = useState('');
-  const request = useCallback(<T,>(path: string, options: RequestInit = {}) => vpnRequest<T>(path, token, options), [token]);
+  const request = useCallback(<T,>(path: string, options: RequestInit = {}) => vpnRequest<T>(path, options), []);
   const notify = useCallback((message: string) => { setNotice(message); window.setTimeout(() => setNotice(''), 5500); }, []);
   const refresh = useCallback(async () => {
     try {
@@ -55,7 +54,7 @@ export function VpnProvider({ children }: { children: ReactNode }) {
       }
     };
   }, [health?.status]);
-  return <VpnContext.Provider value={{ stacks, interfaces, health, loading, error, token, setToken, refresh, notify, notice, request }}>{children}</VpnContext.Provider>;
+  return <VpnContext.Provider value={{ stacks, interfaces, health, loading, error, refresh, notify, notice, request }}>{children}</VpnContext.Provider>;
 }
 export function useVpn() {
   const context = useContext(VpnContext);

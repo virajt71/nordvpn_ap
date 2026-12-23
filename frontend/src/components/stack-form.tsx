@@ -5,9 +5,7 @@ import {
   ChevronDown,
   Eye,
   EyeOff,
-  KeyRound,
   Lock,
-  Radio,
   RefreshCw,
   Shield,
   Wifi,
@@ -15,6 +13,7 @@ import {
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { useVpn } from './vpn-provider';
+import { TrafficPreview } from './traffic-preview';
 import type { AdGuardDetectResult, Location, ScannedAccessPoint, Stack, WifiInterface } from '@/lib/vpn';
 
 type FormData = {
@@ -592,54 +591,38 @@ export function StackForm({ stack, locations, onClose }: { stack?: Stack | undef
         role="dialog"
         aria-modal="true"
         aria-label={stack ? 'Edit access point' : 'Create access point'}
-        className="max-h-[92vh] w-full max-w-2xl overflow-y-auto rounded-xl border border-border bg-card p-5 shadow-2xl md:p-6 space-y-4"
+        className="flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-2xl"
       >
         {/* ─── Header ──────────────────────────────────────────────────────── */}
-        <div className="flex items-start justify-between border-b border-border/60 pb-3">
-          <div>
-            <h2 className="font-mono text-base md:text-lg font-bold text-foreground flex items-center gap-2">
-              <Wifi className="size-4 text-primary" />
-              {stack ? 'Edit Access Point' : 'New Access Point'}
-            </h2>
-            <p className="mt-0.5 text-xs text-muted-foreground">
-              Configure wireless AP, routing, and optional VPN tunnel.
-            </p>
-          </div>
-          <Button variant="ghost" size="icon" aria-label="Close" onClick={onClose} className="text-muted-foreground hover:text-foreground">
-            <X className="size-4" />
+        <div className="flex items-center justify-between gap-3 border-b border-border px-5 py-3 md:px-7">
+          <h2 className="text-xl font-bold">{stack ? 'Edit access point' : 'New access point'}</h2>
+          <Button variant="outline" size="icon" aria-label="Close" onClick={onClose}>
+            <X />
           </Button>
         </div>
 
-        <form onSubmit={submit} className="space-y-4">
+        <form onSubmit={submit} className="flex min-h-0 flex-1 flex-col">
+          <div className="flex min-h-0 flex-1">
+          <div className="min-w-0 flex-1 space-y-5 overflow-y-auto px-5 py-5 md:px-7">
           {/* ─── 1. Operating Mode Switcher ─────────────────────────────────── */}
-          <div>
-            <label className="text-[11px] font-mono font-medium text-muted-foreground mb-1 block">Operating Mode</label>
-            <div className="grid grid-cols-2 gap-1 rounded-lg border border-border bg-secondary/30 p-1 text-center">
+          <div className="space-y-2.5">
+            <h3 className="text-[15px] font-semibold">What should it do?</h3>
+            <div className="grid gap-3 sm:grid-cols-2">
               {[
-                { id: 'ap' as const, label: 'Access Point', desc: 'VPN or Direct Hotspot', Icon: Radio },
-                { id: 'repeater' as const, label: 'Repeater Mode', desc: 'Wi-Fi Extender', Icon: Wifi },
-              ].map(m => {
-                const Icon = m.Icon;
-                const isActive = form.mode === m.id;
-                return (
-                  <button
-                    key={m.id}
-                    type="button"
-                    onClick={() => handleModeChange(m.id)}
-                    className={`flex flex-col items-center justify-center gap-0.5 rounded-md py-1.5 px-2 transition-all ${
-                      isActive
-                        ? 'bg-card text-foreground shadow-sm ring-1 ring-border font-semibold'
-                        : 'text-muted-foreground hover:text-foreground hover:bg-secondary/40'
-                    }`}
-                  >
-                    <div className="flex items-center gap-1.5 text-xs">
-                      <Icon className="size-3.5" />
-                      <span>{m.label}</span>
-                    </div>
-                    <span className="text-[10px] text-muted-foreground font-normal hidden sm:inline">{m.desc}</span>
-                  </button>
-                );
-              })}
+                { id: 'ap' as const, label: 'Access point', desc: 'A new hotspot through NordVPN' },
+                { id: 'repeater' as const, label: 'Repeater', desc: 'Extend an existing Wi-Fi network' },
+              ].map(m => (
+                <button
+                  key={m.id}
+                  type="button"
+                  aria-pressed={form.mode === m.id}
+                  onClick={() => handleModeChange(m.id)}
+                  className={`flex cursor-pointer flex-col gap-0.5 rounded-lg border px-4 py-2.5 text-left ${form.mode === m.id ? 'border-primary bg-primary/15' : 'border-input hover:bg-accent'}`}
+                >
+                  <span className="font-semibold">{m.label}</span>
+                  <span className="text-[13px] text-muted-foreground">{m.desc}</span>
+                </button>
+              ))}
             </div>
           </div>
 
@@ -649,9 +632,8 @@ export function StackForm({ stack, locations, onClose }: { stack?: Stack | undef
               <div className="flex items-center justify-between">
                 <span className="text-xs font-semibold text-foreground flex items-center gap-1.5">
                   <Wifi className="size-3.5 text-primary" />
-                  Parent Wi-Fi Connection (Uplink)
+                  Which network are you extending?
                 </span>
-                <span className="text-[10px] font-mono text-muted-foreground">Source network</span>
               </div>
 
               <div className="grid gap-3 sm:grid-cols-2">
@@ -660,9 +642,6 @@ export function StackForm({ stack, locations, onClose }: { stack?: Stack | undef
                     <label className="label text-xs" htmlFor="uplink-iface-select">
                       Uplink Interface
                     </label>
-                    <span className="text-[10px] font-mono text-muted-foreground">
-                      Wireless card connecting to upstream Wi-Fi
-                    </span>
                   </div>
                   <div className="relative mt-1">
                     <select
@@ -712,7 +691,7 @@ export function StackForm({ stack, locations, onClose }: { stack?: Stack | undef
                     <ChevronDown className="pointer-events-none absolute right-2.5 top-3 size-4 text-muted-foreground" />
                   </div>
                   {interfaces.every(i => i.name === form.ap_iface || getInterfaceLock(i.name).locked) && (
-                    <span className="text-[10px] text-destructive font-mono flex items-center gap-1 mt-1">
+                    <span className="text-xs text-destructive font-mono flex items-center gap-1 mt-1">
                       <AlertCircle className="size-3 shrink-0" />
                       No separate wireless interface available for repeater uplink.
                     </span>
@@ -729,7 +708,7 @@ export function StackForm({ stack, locations, onClose }: { stack?: Stack | undef
                         type="button"
                         onClick={() => scanWifi(form.uplink_iface)}
                         disabled={isScanning}
-                        className="text-[11px] text-primary hover:underline flex items-center gap-1 font-mono transition-opacity disabled:opacity-50"
+                        className="text-xs text-primary hover:underline flex items-center gap-1 font-mono transition-opacity disabled:opacity-50"
                       >
                         <RefreshCw className={`size-3 ${isScanning ? 'animate-spin' : ''}`} />
                         <span>{isScanning ? 'Scanning Wi-Fi…' : 'Scan Nearby Wi-Fi'}</span>
@@ -771,7 +750,7 @@ export function StackForm({ stack, locations, onClose }: { stack?: Stack | undef
                         {/* Top quick-pick pills when no SSID selected or to switch quickly */}
                         <div className="flex flex-wrap items-center justify-between gap-1.5">
                           <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="text-[10px] text-muted-foreground font-mono">Nearby:</span>
+                            <span className="text-xs text-muted-foreground font-mono">Nearby:</span>
                             {validScannedAps.slice(0, 4).map(ap => {
                               const isSelected = form.uplink_ssid === ap.ssid;
                               return (
@@ -779,7 +758,7 @@ export function StackForm({ stack, locations, onClose }: { stack?: Stack | undef
                                   key={ap.ssid}
                                   type="button"
                                   onClick={() => set('uplink_ssid', ap.ssid)}
-                                  className={`flex items-center gap-1 rounded px-2 py-0.5 text-[10px] font-mono transition-all ${
+                                  className={`flex items-center gap-1 rounded px-2 py-0.5 text-xs font-mono transition-all ${
                                     isSelected
                                       ? 'bg-primary/20 text-primary font-semibold ring-1 ring-primary/40'
                                       : 'bg-secondary/60 text-muted-foreground hover:bg-secondary hover:text-foreground'
@@ -787,8 +766,8 @@ export function StackForm({ stack, locations, onClose }: { stack?: Stack | undef
                                 >
                                   <Wifi className="size-2.5" />
                                   <span className="truncate max-w-[120px]">{ap.ssid}</span>
-                                  {ap.is_saved && <span className="text-[9px] text-emerald-500 font-bold" title="Saved on machine">✓</span>}
-                                  <span className="opacity-70 text-[9px]">{ap.signal_percent}%</span>
+                                  {ap.is_saved && <span className="text-xs text-emerald-500 font-bold" title="Saved on machine">✓</span>}
+                                  <span className="opacity-70 text-xs">{ap.signal_percent}%</span>
                                 </button>
                               );
                             })}
@@ -797,7 +776,7 @@ export function StackForm({ stack, locations, onClose }: { stack?: Stack | undef
                           <button
                             type="button"
                             onClick={() => setCustomParentSsid(true)}
-                            className="text-[10px] text-primary hover:underline font-mono ml-auto"
+                            className="text-xs text-primary hover:underline font-mono ml-auto"
                           >
                             + Custom SSID
                           </button>
@@ -829,7 +808,7 @@ export function StackForm({ stack, locations, onClose }: { stack?: Stack | undef
                             <button
                               type="button"
                               onClick={() => setCustomParentSsid(false)}
-                              className="text-[10px] text-primary hover:underline font-mono"
+                              className="text-xs text-primary hover:underline font-mono"
                             >
                               ← Choose from {validScannedAps.length} scanned networks
                             </button>
@@ -844,7 +823,7 @@ export function StackForm({ stack, locations, onClose }: { stack?: Stack | undef
                   <div className="sm:col-span-2">
                     <div className="flex items-center justify-between">
                       <label className="label text-xs">Parent Wi-Fi Password</label>
-                      <span className="text-[10px] font-mono">
+                      <span className="text-xs font-mono">
                         {selectedScannedAp?.security === 'Open' ? (
                           <span className="text-emerald-500 font-medium flex items-center gap-1">
                             <Check className="size-3" /> Open network (no password needed)
@@ -886,11 +865,11 @@ export function StackForm({ stack, locations, onClose }: { stack?: Stack | undef
                       </button>
                     </div>
                     {isSavedPasswordAvailable && !form.uplink_password ? (
-                      <p className="mt-1 text-[11px] text-emerald-600 dark:text-emerald-400 font-mono flex items-center gap-1">
+                      <p className="mt-1 text-xs text-emerald-600 dark:text-emerald-400 font-mono flex items-center gap-1">
                         <Check className="size-3 inline shrink-0" /> Saved password on machine will be used automatically. You can leave this blank.
                       </p>
                     ) : !isSavedPasswordAvailable && selectedScannedAp?.security !== 'Open' ? (
-                      <p className="mt-1 text-[11px] text-muted-foreground font-mono">
+                      <p className="mt-1 text-xs text-muted-foreground font-mono">
                         Password entered here will be saved to your laptop so future repeater stacks won't need to ask again.
                       </p>
                     ) : null}
@@ -908,7 +887,7 @@ export function StackForm({ stack, locations, onClose }: { stack?: Stack | undef
                   <Shield className="size-3.5 text-primary" />
                   <span>Tunnel through NordVPN</span>
                 </div>
-                <span className="text-[10px] font-mono text-primary font-medium flex items-center gap-1.5">
+                <span className="text-xs font-mono text-primary font-medium flex items-center gap-1.5">
                   <span className="size-1.5 rounded-full bg-primary animate-pulse" />
                   Encrypted Gluetun tunnel
                 </span>
@@ -917,8 +896,8 @@ export function StackForm({ stack, locations, onClose }: { stack?: Stack | undef
               <div className="space-y-3 pt-0.5">
                 {/* Popular countries quick-pick */}
                 <div>
-                  <div className="text-[10px] font-mono text-muted-foreground mb-1.5">Popular:</div>
-                  <div className="grid grid-cols-4 sm:grid-cols-7 gap-1.5">
+                  <div className="text-xs font-mono text-muted-foreground mb-1.5">Popular:</div>
+                  <div className="flex flex-wrap gap-2">
                     {popularCountries.map(c => {
                       const isSelected = form.vpn_country === c.name;
                       return (
@@ -926,14 +905,13 @@ export function StackForm({ stack, locations, onClose }: { stack?: Stack | undef
                           key={c.name}
                           type="button"
                           onClick={() => handleCountryChange(c.name)}
-                          className={`flex items-center justify-center gap-1 py-1.5 px-1.5 rounded-md border text-xs font-mono transition-all ${
+                          className={`h-10 min-w-14 cursor-pointer rounded-md border px-3 font-mono text-sm ${
                             isSelected
                               ? 'border-primary bg-primary/15 text-primary font-semibold ring-1 ring-primary/40'
                               : 'border-border/60 bg-secondary/40 text-muted-foreground hover:border-border hover:text-foreground'
                           }`}
                         >
-                          <span>{c.flag}</span>
-                          <span className="truncate">{c.code}</span>
+                          {c.code}
                         </button>
                       );
                     })}
@@ -943,7 +921,7 @@ export function StackForm({ stack, locations, onClose }: { stack?: Stack | undef
                 {/* Country, City, Protocol Row */}
                 <div className="grid gap-2.5 sm:grid-cols-3">
                   <div>
-                    <label className="label text-[11px]">Country</label>
+                    <label className="label text-xs">Country</label>
                     <div className="relative mt-1">
                       <select
                         className="field text-xs bg-card pr-8 appearance-none cursor-pointer"
@@ -964,7 +942,7 @@ export function StackForm({ stack, locations, onClose }: { stack?: Stack | undef
                   </div>
 
                   <div>
-                    <label className="label text-[11px]">City (optional)</label>
+                    <label className="label text-xs">City (optional)</label>
                     <div className="relative mt-1">
                       <select
                         className="field text-xs bg-card pr-8 appearance-none cursor-pointer"
@@ -981,7 +959,7 @@ export function StackForm({ stack, locations, onClose }: { stack?: Stack | undef
                   </div>
 
                   <div>
-                    <label className="label text-[11px]">Protocol</label>
+                    <label className="label text-xs">Protocol</label>
                     <div className="relative mt-1">
                       <select
                         className="field text-xs bg-card pr-8 appearance-none cursor-pointer"
@@ -999,14 +977,11 @@ export function StackForm({ stack, locations, onClose }: { stack?: Stack | undef
             </div>
           )}
 
-          {/* ─── 4. Wireless Broadcast Radio & Credentials ──────────────────── */}
-          <div className="rounded-lg border border-border bg-secondary/15 p-3.5 space-y-3">
+                    {/* ─── 4. Wireless Broadcast Radio & Credentials ──────────────────── */}
+          <div className="space-y-2.5">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-foreground flex items-center gap-1.5">
-                <Radio className="size-3.5 text-primary" />
-                Access Point Interface
-              </span>
-              <span className="text-[10px] font-mono text-muted-foreground">
+              <h3 className="text-[15px] font-semibold">Which radio broadcasts?</h3>
+              <span className="text-xs font-mono text-muted-foreground">
                 {interfaces.filter(i => i.supports_ap).length} AP-capable detected
               </span>
             </div>
@@ -1016,7 +991,7 @@ export function StackForm({ stack, locations, onClose }: { stack?: Stack | undef
                 <Lock className="size-4 shrink-0 mt-0.5" />
                 <div>
                   <span className="font-semibold text-foreground">No available wireless adapters</span>
-                  <p className="mt-0.5 text-[11px] text-muted-foreground">
+                  <p className="mt-0.5 text-xs text-muted-foreground">
                     All detected Wi-Fi interfaces are currently locked by other stacks. To avoid hardware and network overlap, you cannot deploy another access point until an adapter is released or an additional USB Wi-Fi dongle is connected.
                   </p>
                 </div>
@@ -1035,82 +1010,39 @@ export function StackForm({ stack, locations, onClose }: { stack?: Stack | undef
                 />
               </div>
             ) : (
-              <div className="grid gap-1.5">
+              <div className="grid gap-3 sm:grid-cols-2">
                 {interfaces.map(iface => {
                   const isSelected = form.ap_iface === iface.name;
                   const isCurrentUplink = form.mode === 'repeater' && form.uplink_iface === iface.name;
                   const lock = getInterfaceLock(iface.name);
-                  const isLocked = lock.locked;
-                  const isDisabled = isLocked || isCurrentUplink || !iface.supports_ap;
+                  const isDisabled = lock.locked || isCurrentUplink || !iface.supports_ap;
 
                   const bandSummary = [
                     iface.supports_2_4ghz && iface.supports_5ghz ? '2.4 / 5 GHz' : iface.supports_5ghz ? '5 GHz' : '2.4 GHz',
                     iface.supports_ax ? 'Wi-Fi 6' : iface.supports_ac ? 'AC' : iface.supports_n ? 'N' : '',
                   ].filter(Boolean).join(' · ');
+                  const note = lock.locked
+                    ? `Used by ${lock.stackId}`
+                    : isCurrentUplink ? 'Your uplink' : iface.supports_ap ? 'Free' : 'Station only';
 
                   return (
                     <button
                       key={iface.name}
                       type="button"
                       disabled={isDisabled}
+                      aria-pressed={isSelected}
                       onClick={() => !isDisabled && selectApIface(iface)}
-                      className={`flex items-center justify-between px-3 py-2 rounded-md border text-left transition-all ${
-                        isSelected
-                          ? 'border-primary/70 bg-primary/10 shadow-sm ring-1 ring-primary/30'
-                          : isLocked
-                          ? 'border-destructive/30 bg-destructive/5 opacity-60 cursor-not-allowed select-none'
-                          : isDisabled
-                          ? 'border-border/40 opacity-40 cursor-not-allowed bg-secondary/10 select-none'
-                          : 'border-border/70 bg-secondary/30 hover:border-border hover:bg-secondary/50 cursor-pointer'
+                      className={`flex min-w-0 flex-col gap-0.5 rounded-lg border px-3.5 py-2.5 text-left ${
+                        isSelected ? 'border-primary bg-primary/15' : isDisabled ? 'cursor-not-allowed border-border' : 'cursor-pointer border-input hover:bg-accent'
                       }`}
                     >
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <div className={`size-3 rounded-full border flex items-center justify-center shrink-0 ${
-                          isSelected
-                            ? 'border-primary bg-primary'
-                            : isLocked
-                            ? 'border-destructive bg-destructive/20 text-destructive'
-                            : 'border-border'
-                        }`}>
-                          {isSelected ? (
-                            <div className="size-1 rounded-full bg-primary-foreground" />
-                          ) : isLocked ? (
-                            <Lock className="size-2 text-destructive" />
-                          ) : null}
-                        </div>
-                        <div className="flex items-center gap-2 min-w-0">
-                          <span className={`font-mono text-xs font-bold ${isLocked ? 'text-destructive/90' : 'text-foreground'}`}>
-                            {iface.name}
-                          </span>
-                          <span className="text-[11px] text-muted-foreground truncate hidden sm:inline">
-                            {iface.vendor_model}
-                          </span>
-                        </div>
-                      </div>
-
-                      <div className="flex items-center gap-2 shrink-0 font-mono text-[10px]">
-                        {bandSummary && (
-                          <span className="text-muted-foreground hidden md:inline">
-                            {bandSummary}
-                          </span>
-                        )}
-                        {isLocked ? (
-                          <span className="flex items-center gap-1 rounded bg-destructive/15 px-2 py-0.5 text-destructive font-semibold">
-                            <Lock className="size-3" />
-                            Locked ({lock.stackId})
-                          </span>
-                        ) : isCurrentUplink ? (
-                          <span className="rounded bg-warning/15 px-1.5 py-0.5 text-warning font-semibold">
-                            Current Uplink
-                          </span>
-                        ) : iface.supports_ap ? (
-                          <span className="rounded bg-success/15 px-1.5 py-0.5 text-success font-medium">
-                            AP Ready
-                          </span>
-                        ) : (
-                          <span className="text-muted-foreground">Station only</span>
-                        )}
-                      </div>
+                      <span className="flex items-center justify-between gap-2">
+                        <span className="font-mono font-semibold">{iface.name}</span>
+                        <span className={`truncate text-xs ${isDisabled ? 'text-warning' : 'text-success'}`}>{note}</span>
+                      </span>
+                      <span className="truncate text-[13px] text-muted-foreground" title={iface.vendor_model}>
+                        {[iface.vendor_model, bandSummary].filter(Boolean).join(' · ')}
+                      </span>
                     </button>
                   );
                 })}
@@ -1118,7 +1050,8 @@ export function StackForm({ stack, locations, onClose }: { stack?: Stack | undef
             )}
 
             {/* Hotspot Credentials */}
-            <div className="grid gap-3 pt-1 sm:grid-cols-2">
+            <h3 className="pt-3 text-[15px] font-semibold">Name and password</h3>
+            <div className="grid gap-3 sm:grid-cols-2">
               <div>
                 <label className="label text-xs" htmlFor="ssid-input">Wi-Fi name (SSID)</label>
                 <input
@@ -1137,12 +1070,12 @@ export function StackForm({ stack, locations, onClose }: { stack?: Stack | undef
               <div>
                 <div className="flex items-center justify-between">
                   <label className="label text-xs" htmlFor="password-input">Wi-Fi password</label>
-                  <span className="text-[10px] text-muted-foreground font-mono">min 8 chars</span>
+                  <span className="text-xs text-muted-foreground font-mono">min 8 chars</span>
                 </div>
-                <div className="relative mt-1">
+                <div className="mt-1 flex gap-1.5">
                   <input
                     id="password-input"
-                    className="field text-xs pr-16 font-mono"
+                    className="field min-w-0 font-mono text-sm"
                     type={showPassword ? 'text' : 'password'}
                     minLength={8}
                     required
@@ -1150,364 +1083,231 @@ export function StackForm({ stack, locations, onClose }: { stack?: Stack | undef
                     onChange={e => set('password', e.target.value)}
                     placeholder="At least 8 characters"
                   />
-                  <div className="absolute right-1 top-1.5 flex items-center gap-0.5">
-                    <button
-                      type="button"
-                      onClick={generateStrongPassword}
-                      className="p-1 text-muted-foreground hover:text-primary transition-colors"
-                      title="Generate new secure password"
-                      aria-label="Generate new secure password"
-                    >
-                      <KeyRound className="size-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setShowPassword(p => !p)}
-                      className="p-1 text-muted-foreground hover:text-foreground transition-colors"
-                      title={showPassword ? 'Hide password' : 'Show password'}
-                      aria-label={showPassword ? 'Hide password' : 'Show password'}
-                    >
-                      {showPassword ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
-                    </button>
-                  </div>
+                  <Button type="button" variant="outline" onClick={() => setShowPassword(p => !p)} aria-label={showPassword ? 'Hide password' : 'Show password'} className="px-3">
+                    {showPassword ? 'Hide' : 'Show'}
+                  </Button>
+                  <Button type="button" variant="outline" onClick={generateStrongPassword} aria-label="Generate new secure password" className="px-3">
+                    New
+                  </Button>
                 </div>
               </div>
             </div>
           </div>
 
           {/* ─── 5. Advanced Settings Accordion ─────────────────────────────── */}
-          <details className="group rounded-lg border border-border/80 bg-secondary/10 px-3.5 py-2.5">
-            <summary className="flex cursor-pointer items-center justify-between text-xs font-mono text-muted-foreground hover:text-foreground select-none">
-              <span className="flex items-center gap-1.5 font-medium">
-                <span>Advanced wireless settings (channel, subnet, hw mode)</span>
+          {/* onInvalidCapture opens the panel so the browser can focus an invalid field inside it */}
+          <details className="group rounded-lg border border-border" onInvalidCapture={e => { e.currentTarget.open = true; }}>
+            <summary className="flex cursor-pointer select-none list-none items-center justify-between gap-3 rounded-lg px-4 py-3 hover:bg-accent [&::-webkit-details-marker]:hidden">
+              <span className="min-w-0">
+                <span className="block text-[15px] font-semibold">Advanced settings</span>
+                <span className="block truncate font-mono text-xs text-muted-foreground group-open:hidden">
+                  {[
+                    effectiveHwMode === 'a' ? '5 GHz' : '2.4 GHz',
+                    `ch ${form.ap_channel || 'auto'}`,
+                    form.ap_channel_width ? `${form.ap_channel_width} MHz` : 'width auto',
+                    form.ap_security.toUpperCase(),
+                    form.subnet || 'subnet auto',
+                    form.adguard_dns ? `DNS ${form.adguard_dns}` : 'default DNS',
+                  ].join(' · ')}
+                </span>
               </span>
-              <ChevronDown className="size-3.5 transition-transform group-open:rotate-180" />
+              <ChevronDown className="size-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-180" />
             </summary>
 
-            <div className="mt-3.5 space-y-3.5 border-t border-border/60 pt-3 text-xs">
-              {/* Row 1: Stack Identifier & Wi-Fi Security Standard */}
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div>
-                  <div className="flex items-center justify-between">
-                    <label className="label text-[11px]" htmlFor="stack-id-input">Stack Identifier</label>
-                    {!stack && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const nextId = form.mode === 'repeater'
-                            ? getUniqueStackId('repeater-ap', stacks)
-                            : getUniqueStackId(`vpn-${formatCountrySlug(form.vpn_country)}`, stacks);
-                          set('id', nextId);
-                          setUserEditedId(true);
-                        }}
-                        className="text-[10px] text-primary hover:underline flex items-center gap-1 font-mono"
-                      >
-                        <RefreshCw className="size-2.5" /> Auto-name
-                      </button>
-                    )}
+            <div className="divide-y divide-border border-t border-border">
+              <fieldset className="px-4 py-4">
+                <legend className="float-left mb-3 w-full text-sm font-semibold">Radio</legend>
+                <div className="clear-both grid gap-3 sm:grid-cols-2">
+                  <div>
+                    <span className="label" id="band-label">Band</span>
+                    <div role="group" aria-labelledby="band-label" className="mt-1 flex h-11 gap-1 rounded-lg border border-input p-1">
+                      {[
+                        { value: 'g', label: '2.4 GHz', hint: 'Longer range', ok: !selected || selected.supports_2_4ghz },
+                        { value: 'a', label: '5 GHz', hint: 'Faster', ok: !selected || selected.supports_5ghz },
+                      ].map(band => (
+                        <button
+                          key={band.value}
+                          type="button"
+                          disabled={!band.ok}
+                          aria-pressed={effectiveHwMode === band.value}
+                          title={band.ok ? band.hint : 'Not supported by this radio'}
+                          onClick={() => handleHwModeChange(band.value)}
+                          className={`flex-1 cursor-pointer rounded-md text-sm disabled:cursor-not-allowed disabled:opacity-40 ${effectiveHwMode === band.value ? 'bg-primary font-semibold text-primary-foreground' : 'hover:bg-accent'}`}
+                        >
+                          {band.label}
+                        </button>
+                      ))}
+                    </div>
                   </div>
-                  <input
-                    id="stack-id-input"
-                    className={`field mt-1 font-mono text-xs ${isIdConflict ? 'border-destructive ring-1 ring-destructive' : ''}`}
-                    disabled={!!stack}
-                    pattern="[a-zA-Z0-9_-]+"
-                    value={form.id}
-                    onChange={e => {
-                      set('id', e.target.value);
-                      setUserEditedId(true);
-                    }}
-                    placeholder={effectiveId}
-                  />
-                  <span className="text-[10px] text-muted-foreground mt-0.5 block">
-                    {isIdConflict ? (
-                      <span className="text-destructive font-mono flex items-center gap-1">
-                        <AlertCircle className="size-3 shrink-0" /> Stack ID &quot;{effectiveId}&quot; is already in use.
-                      </span>
-                    ) : (
-                      `Unique container identifier (e.g. ${effectiveId})`
-                    )}
-                  </span>
-                </div>
 
-                <div>
-                  <div className="flex items-center justify-between">
-                    <label className="label text-[11px]">Wi-Fi Security Standard</label>
-                    {selected?.supports_wpa3 && (
-                      <span className="text-[10px] font-mono text-success">WPA3 Capable</span>
-                    )}
-                  </div>
-                  <div className="relative mt-1">
-                    <select
-                      className="field text-xs bg-card pr-8 appearance-none cursor-pointer"
-                      value={form.ap_security}
-                      onChange={e => set('ap_security', e.target.value)}
-                    >
-                      <option value="wpa2">WPA2-Personal (AES-CCMP) — Standard</option>
-                      {selected?.supports_wpa3 && (
-                        <option value="wpa3">WPA3-Personal (SAE) — Next-Gen</option>
-                      )}
-                    </select>
-                    <ChevronDown className="pointer-events-none absolute right-2.5 top-3 size-4 text-muted-foreground" />
-                  </div>
-                  <span className="text-[10px] text-muted-foreground mt-0.5 block">
-                    {selected?.supports_wpa3
-                      ? 'Modern hardware supports WPA3 encryption'
-                      : 'WPA2-Personal (AES) encryption'}
-                  </span>
-                </div>
-              </div>
-
-              {/* Row 2: Radio Band / Hardware Mode & Wi-Fi Channel */}
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div>
-                  <div className="flex items-center justify-between">
-                    <label className="label text-[11px]">Radio Band / Hardware Mode</label>
-                    {selected && (
-                      <span className="text-[10px] font-mono text-muted-foreground">
-                        {selected.supports_5ghz && selected.supports_2_4ghz
-                          ? 'Dual-Band'
-                          : selected.supports_5ghz
-                          ? '5 GHz only'
-                          : '2.4 GHz only'}
-                      </span>
-                    )}
-                  </div>
-                  <div className="relative mt-1">
-                    <select
-                      className="field text-xs bg-card pr-8 appearance-none cursor-pointer"
-                      value={effectiveHwMode}
-                      onChange={e => handleHwModeChange(e.target.value)}
-                    >
-                      {(!selected || selected.supports_2_4ghz) && (
-                        <option value="g">
-                          2.4 GHz ({selected?.supports_ax ? '802.11b/g/n/ax' : selected?.supports_n ? '802.11b/g/n' : '802.11b/g'})
+                  <label className="label">
+                    Channel
+                    <select className="field mt-1 cursor-pointer bg-card font-normal" value={form.ap_channel} onChange={e => set('ap_channel', e.target.value)}>
+                      <option value="">Auto ({effectiveHwMode === 'a' ? '36' : '6'})</option>
+                      {(effectiveHwMode === 'a'
+                        ? [36, 40, 44, 48, 149, 153, 157, 161]
+                        : [1, 6, 11, 2, 3, 4, 5, 7, 8, 9, 10, 12, 13]
+                      ).map(ch => (
+                        <option key={ch} value={String(ch)}>
+                          {ch}{effectiveHwMode === 'g' && [1, 6, 11].includes(ch) ? ' (non-overlapping)' : ''}
                         </option>
-                      )}
-                      {(!selected || selected.supports_5ghz) && (
-                        <option value="a">
-                          5 GHz ({selected?.supports_ax ? 'Wi-Fi 6 / 802.11ax' : selected?.supports_ac ? 'Wi-Fi 5 / 802.11ac' : '802.11a/n'})
-                        </option>
-                      )}
+                      ))}
                     </select>
-                    <ChevronDown className="pointer-events-none absolute right-2.5 top-3 size-4 text-muted-foreground" />
-                  </div>
-                  <span className="text-[10px] text-muted-foreground mt-0.5 block">
-                    {effectiveHwMode === 'a' ? '5 GHz band: higher speed, lower range' : '2.4 GHz band: longer range, high compatibility'}
-                  </span>
-                </div>
+                  </label>
 
-                <div>
-                  <div className="flex items-center justify-between">
-                    <label className="label text-[11px]">Wi-Fi Channel</label>
-                    <span className="text-[10px] font-mono text-muted-foreground">
-                      {effectiveHwMode === 'a' ? '5 GHz' : '2.4 GHz'}
-                    </span>
-                  </div>
-                  <div className="relative mt-1">
-                    <select
-                      className="field text-xs bg-card pr-8 appearance-none cursor-pointer"
-                      value={form.ap_channel}
-                      onChange={e => set('ap_channel', e.target.value)}
-                    >
-                      <option value="">Auto-select (Default: {effectiveHwMode === 'a' ? '36' : '6'})</option>
-                      {effectiveHwMode === 'a' ? (
-                        <>
-                          <option value="36">Channel 36 (5180 MHz) — Recommended</option>
-                          <option value="40">Channel 40 (5200 MHz)</option>
-                          <option value="44">Channel 44 (5220 MHz)</option>
-                          <option value="48">Channel 48 (5240 MHz)</option>
-                          <option value="149">Channel 149 (5745 MHz)</option>
-                          <option value="153">Channel 153 (5765 MHz)</option>
-                          <option value="157">Channel 157 (5785 MHz)</option>
-                          <option value="161">Channel 161 (5805 MHz)</option>
-                        </>
-                      ) : (
-                        <>
-                          <option value="1">Channel 1 (2412 MHz)</option>
-                          <option value="6">Channel 6 (2437 MHz) — Recommended</option>
-                          <option value="11">Channel 11 (2462 MHz) — Recommended</option>
-                          <option value="2">Channel 2 (2417 MHz)</option>
-                          <option value="3">Channel 3 (2422 MHz)</option>
-                          <option value="4">Channel 4 (2427 MHz)</option>
-                          <option value="5">Channel 5 (2432 MHz)</option>
-                          <option value="7">Channel 7 (2442 MHz)</option>
-                          <option value="8">Channel 8 (2447 MHz)</option>
-                          <option value="9">Channel 9 (2452 MHz)</option>
-                          <option value="10">Channel 10 (2457 MHz)</option>
-                          <option value="12">Channel 12 (2467 MHz)</option>
-                          <option value="13">Channel 13 (2472 MHz)</option>
-                        </>
-                      )}
-                    </select>
-                    <ChevronDown className="pointer-events-none absolute right-2.5 top-3 size-4 text-muted-foreground" />
-                  </div>
-                  <span className="text-[10px] text-muted-foreground mt-0.5 block">
-                    {effectiveHwMode === 'a' ? 'Non-DFS indoor channels' : 'Channels 1, 6, 11 are non-overlapping'}
-                  </span>
-                </div>
-              </div>
-
-              {/* Row 3: Channel Width & Subnet / Routing Table */}
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div>
-                  <div className="flex items-center justify-between">
-                    <label className="label text-[11px]">Channel Width (Bandwidth)</label>
-                    <span className="text-[10px] font-mono text-muted-foreground">
-                      {effectiveHwMode === 'a' ? 'Up to 80 MHz' : '20 / 40 MHz'}
-                    </span>
-                  </div>
-                  <div className="relative mt-1">
-                    <select
-                      className="field text-xs bg-card pr-8 appearance-none cursor-pointer"
-                      value={form.ap_channel_width}
-                      onChange={e => set('ap_channel_width', e.target.value)}
-                    >
-                      <option value="">Auto-select (Default: {selected?.default_width || 20} MHz)</option>
-                      <option value="20">20 MHz (Standard / Most stable)</option>
+                  <label className="label">
+                    Channel width
+                    <select className="field mt-1 cursor-pointer bg-card font-normal" value={form.ap_channel_width} onChange={e => set('ap_channel_width', e.target.value)}>
+                      <option value="">Auto ({selected?.default_width || 20} MHz)</option>
+                      <option value="20">20 MHz (most stable)</option>
                       {(effectiveHwMode === 'g' ? (selected?.supports_n || selected?.supports_ax || !selected) : true) && (
-                        <option value="40">40 MHz (High throughput)</option>
+                        <option value="40">40 MHz</option>
                       )}
                       {effectiveHwMode === 'a' && (selected?.supports_ac || selected?.supports_ax || !selected) && (
-                        <option value="80">80 MHz (Very high throughput / VHT)</option>
+                        <option value="80">80 MHz</option>
                       )}
                       {effectiveHwMode === 'a' && selected?.supports_ax && (
-                        <option value="160">160 MHz (Ultra-wide / Wi-Fi 6 HE160)</option>
+                        <option value="160">160 MHz</option>
                       )}
                     </select>
-                    <ChevronDown className="pointer-events-none absolute right-2.5 top-3 size-4 text-muted-foreground" />
-                  </div>
-                  <span className="text-[10px] text-muted-foreground mt-0.5 block">
-                    {form.ap_channel_width === '80'
-                      ? '80 MHz VHT channel width for AC/AX speeds'
-                      : form.ap_channel_width === '40'
-                      ? '40 MHz bonded channel width'
-                      : '20 MHz single-channel width'}
-                  </span>
-                </div>
+                  </label>
 
-                <div>
-                  <div className="flex items-center justify-between">
-                    <label className="label text-[11px]" htmlFor="subnet-input">
-                      Subnet &amp; Routing Table
-                    </label>
-                    <span className="text-[10px] font-mono text-muted-foreground">IP Subnet &amp; RT ID</span>
-                  </div>
-                  <div className="grid grid-cols-4 gap-2 mt-1">
-                    <div className="col-span-3">
-                      <input
-                        id="subnet-input"
-                        className="field text-xs font-mono"
-                        value={form.subnet}
-                        onChange={e => set('subnet', e.target.value)}
-                        placeholder="Auto subnet (10.x.0.0/24)"
-                      />
-                    </div>
-                    <div className="col-span-1">
-                      <input
-                        className="field text-xs font-mono text-center"
-                        type="number"
-                        min="1"
-                        max="255"
-                        value={form.routing_table}
-                        onChange={e => set('routing_table', e.target.value)}
-                        placeholder="Table"
-                        title="Routing Table ID (1-255)"
-                      />
-                    </div>
-                  </div>
-                  <span className="text-[10px] text-muted-foreground mt-0.5 block">
-                    Isolated client subnet and Linux routing table ID
-                  </span>
+                  <label className="label">
+                    Security
+                    <select className="field mt-1 cursor-pointer bg-card font-normal" value={form.ap_security} onChange={e => set('ap_security', e.target.value)}>
+                      <option value="wpa2">WPA2-Personal</option>
+                      {selected?.supports_wpa3 && <option value="wpa3">WPA3-Personal</option>}
+                    </select>
+                  </label>
                 </div>
-              </div>
+              </fieldset>
 
-              {/* Row 4: AdGuard / DNS IP & (AP mode only) Auto-reconnect */}
-              <div className="grid gap-3 sm:grid-cols-2">
-                <div>
-                  <div className="flex items-center justify-between">
-                    <label className="label text-[11px]" htmlFor="dns-ip-input">
-                      AdGuard / DNS IP {form.mode === 'repeater' && detectedAdGuard?.detected && detectedAdGuard.ip ? '(Auto-Detected)' : '(Optional)'}
-                    </label>
-                    <span className="text-[10px] font-mono text-muted-foreground">Port: {form.adguard_dns_port || '53'}</span>
+              <fieldset className="px-4 py-4">
+                <legend className="float-left mb-3 w-full text-sm font-semibold">
+                  Network <span className="font-normal text-muted-foreground">· leave blank for automatic</span>
+                </legend>
+                <div className="clear-both grid grid-cols-3 gap-3">
+                  <div className="col-span-2">
+                    <label className="label" htmlFor="subnet-input">Client subnet</label>
+                    <input id="subnet-input" className="field mt-1 font-mono" value={form.subnet} onChange={e => set('subnet', e.target.value)} placeholder="10.x.0.0/24" />
                   </div>
-                  <div className="grid grid-cols-4 gap-2 mt-1">
-                    <div className="col-span-3">
-                      <input
-                        id="dns-ip-input"
-                        className="field text-xs font-mono"
-                        value={form.adguard_dns}
-                        onChange={e => set('adguard_dns', e.target.value)}
-                        placeholder={form.mode === 'repeater' && detectedAdGuard?.detected && detectedAdGuard.ip ? detectedAdGuard.ip : 'e.g. 192.168.1.100 or 10.x.x.x'}
-                      />
-                    </div>
-                    <div className="col-span-1">
-                      <input
-                        className="field text-xs font-mono text-center"
-                        type="number"
-                        min="1"
-                        max="65535"
-                        value={form.adguard_dns_port}
-                        onChange={e => set('adguard_dns_port', e.target.value)}
-                        placeholder="53"
-                        title="DNS Resolver Port"
-                      />
-                    </div>
+                  <label className="label">
+                    Routing table
+                    <input className="field mt-1 font-mono font-normal" type="number" min="1" max="255" value={form.routing_table} onChange={e => set('routing_table', e.target.value)} placeholder="1–255" />
+                  </label>
+
+                  <div className="col-span-2">
+                    <label className="label" htmlFor="dns-ip-input">AdGuard / DNS server</label>
+                    <input
+                      id="dns-ip-input"
+                      className="field mt-1 font-mono"
+                      value={form.adguard_dns}
+                      onChange={e => set('adguard_dns', e.target.value)}
+                      placeholder="e.g. 192.168.1.100"
+                    />
                   </div>
-                  <div className="flex items-center justify-between mt-0.5">
-                    <span className="text-[10px] text-muted-foreground">
-                      {form.mode === 'repeater' && detectedAdGuard?.detected && form.adguard_dns === detectedAdGuard.ip ? (
-                        <span className="text-emerald-500 font-medium">✓ Auto-detected AdGuard Home ({detectedAdGuard.ip})</span>
-                      ) : (
-                        'Custom ad-blocking DNS resolver (IP and port)'
-                      )}
-                    </span>
-                    {detectedAdGuard?.detected && detectedAdGuard.ip && form.adguard_dns !== detectedAdGuard.ip && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          set('adguard_dns', detectedAdGuard.ip!);
-                          set('adguard_dns_port', String(detectedAdGuard.port || 53));
-                        }}
-                        className="text-[10px] text-primary hover:underline cursor-pointer"
-                      >
-                        Use {detectedAdGuard.ip}
-                      </button>
-                    )}
-                  </div>
+                  <label className="label">
+                    DNS port
+                    <input className="field mt-1 font-mono font-normal" type="number" min="1" max="65535" value={form.adguard_dns_port} onChange={e => set('adguard_dns_port', e.target.value)} placeholder="53" />
+                  </label>
                 </div>
-
-                {form.mode === 'ap' && (
-                  <div>
-                    <label className="label text-[11px]">Tunnel Auto-reconnect</label>
-                    <div className="rounded-md border border-border/60 bg-secondary/20 p-2 mt-1">
-                      <label className="flex items-center justify-between cursor-pointer">
-                        <span className="text-xs font-medium text-foreground">Reconnect every 8 hours</span>
-                        <input
-                          type="checkbox"
-                          checked={form.auto_reconnect_8h}
-                          onChange={e => set('auto_reconnect_8h', e.target.checked)}
-                          className="size-3.5 rounded accent-primary cursor-pointer"
-                        />
-                      </label>
-                      <span className="text-[10px] text-muted-foreground mt-0.5 block">
-                        Periodically restarts Gluetun tunnel every 8 hours for fresh encryption keys
-                      </span>
-                    </div>
-                  </div>
+                {detectedAdGuard?.detected && detectedAdGuard.ip && (
+                  form.adguard_dns === detectedAdGuard.ip ? (
+                    <p className="mt-2 flex items-center gap-1.5 text-xs text-success"><Check className="size-3.5" /> Using the AdGuard Home found on this machine</p>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        set('adguard_dns', detectedAdGuard.ip!);
+                        set('adguard_dns_port', String(detectedAdGuard.port || 53));
+                      }}
+                      className="mt-2 cursor-pointer text-xs text-primary hover:underline"
+                    >
+                      Use the AdGuard Home found at {detectedAdGuard.ip}
+                    </button>
+                  )
                 )}
-              </div>
+              </fieldset>
+
+              <fieldset className="px-4 py-4">
+                <legend className="float-left mb-3 w-full text-sm font-semibold">Identity and upkeep</legend>
+                <div className="clear-both space-y-3">
+                  <div>
+                    <label className="label" htmlFor="stack-id-input">Stack ID</label>
+                    <div className="mt-1 flex gap-1.5">
+                      <input
+                        id="stack-id-input"
+                        className={`field min-w-0 font-mono ${isIdConflict ? 'border-destructive ring-1 ring-destructive' : ''}`}
+                        disabled={!!stack}
+                        pattern="[a-zA-Z0-9_-]+"
+                        value={form.id}
+                        onChange={e => {
+                          set('id', e.target.value);
+                          setUserEditedId(true);
+                        }}
+                        placeholder={effectiveId}
+                        aria-describedby="stack-id-help"
+                      />
+                      {!stack && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          onClick={() => {
+                            const nextId = form.mode === 'repeater'
+                              ? getUniqueStackId('repeater-ap', stacks)
+                              : getUniqueStackId(`vpn-${formatCountrySlug(form.vpn_country)}`, stacks);
+                            set('id', nextId);
+                            setUserEditedId(true);
+                          }}
+                        >
+                          <RefreshCw /> Auto-name
+                        </Button>
+                      )}
+                    </div>
+                    <p id="stack-id-help" className={`mt-1 text-xs ${isIdConflict ? 'text-destructive' : 'text-muted-foreground'}`}>
+                      {isIdConflict ? `"${effectiveId}" is already in use.` : stack ? 'Cannot be changed after creation.' : 'Names the containers. Letters, numbers, - and _.'}
+                    </p>
+                  </div>
+
+                  {form.mode === 'ap' && (
+                    <label className="flex cursor-pointer items-center justify-between gap-3">
+                      <span>
+                        <span className="block text-sm font-medium">Reconnect the tunnel every 8 hours</span>
+                        <span className="block text-xs text-muted-foreground">Restarts Gluetun for fresh encryption keys.</span>
+                      </span>
+                      <input type="checkbox" checked={form.auto_reconnect_8h} onChange={e => set('auto_reconnect_8h', e.target.checked)} className="size-5 shrink-0 cursor-pointer accent-primary" />
+                    </label>
+                  )}
+                </div>
+              </fieldset>
             </div>
           </details>
 
+          </div>
+          <TrafficPreview
+            ssid={form.ssid}
+            subnet={form.subnet}
+            radio={form.ap_iface}
+            band={effectiveHwMode === 'a' ? '5 GHz' : '2.4 GHz'}
+            channel={form.ap_channel}
+            vpn={form.mode === 'ap'}
+            country={form.vpn_city || form.vpn_country}
+            protocol={form.vpn_type === 'wireguard' ? 'WireGuard' : 'OpenVPN'}
+            uplinkSsid={form.uplink_ssid}
+            uplinkIface={form.uplink_iface}
+            dns={form.adguard_dns}
+          />
+          </div>
+
           {message && (
-            <div className="rounded border border-destructive/30 bg-destructive/10 p-2.5 text-xs text-destructive flex items-center gap-2">
+            <div role="alert" className="flex items-center gap-2 border-t border-destructive/30 bg-destructive/10 px-7 py-2.5 text-sm text-destructive">
               <AlertCircle className="size-4 shrink-0" />
               <span>{message}</span>
             </div>
           )}
 
           {/* ─── 6. Footer Controls ────────────────────────────────────────── */}
-          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border/70 pt-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border px-5 py-3.5 md:px-7">
             <div>
               {isIdConflict ? (
                 <span className="text-xs text-destructive font-mono flex items-center gap-1.5 font-medium">
@@ -1536,11 +1336,11 @@ export function StackForm({ stack, locations, onClose }: { stack?: Stack | undef
               )}
             </div>
 
-            <div className="flex items-center gap-2 ml-auto">
-              <Button type="button" variant="outline" size="sm" onClick={onClose}>
+            <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
+              <Button type="button" variant="outline" onClick={onClose}>
                 Cancel
               </Button>
-              <Button disabled={busy || !isFormValid} size="sm" type="submit" className="gap-1.5">
+              <Button disabled={busy || !isFormValid} type="submit" className="gap-1.5">
                 {busy ? (
                   <>
                     <RefreshCw className="size-3.5 animate-spin" />

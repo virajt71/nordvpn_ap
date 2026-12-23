@@ -227,7 +227,21 @@ http://localhost:42918/
 | `GET` | `/api/dns/adguard/detect` | Auto-detect external AdGuard Home instance on host |
 | `GET` | `/api/vpn/locations` | List available NordVPN countries and cities |
 | `GET` | `/api/health` | Service and Docker daemon health status |
-| `WS` | `/ws/stacks` | Live WebSocket stream of stack status snapshots |
+| `WS` | `/ws/stacks` | Live WebSocket stream of stack status snapshots (needs the session cookie) |
+
+---
+
+## 🔐 Sign-in
+
+The web app, the API and the live feed require one username and password.
+
+- **First visit:** you create the login. Do this right after the first start, because whoever opens the app first can claim it.
+- **Change password:** **Change password** in the side menu.
+- **Forgot password:** on the host, run `docker compose exec ap-manager ap-manager reset-password`, then reload the page and create a new login.
+
+The password is stored as an Argon2 hash in `data/auth.json`. Sessions end when the server restarts. The manager serves plain HTTP, so use it only on a network you trust.
+
+Sign-in endpoints are under `/api/auth` (`status`, `setup`, `login`, `logout`, `password`); every other `/api` route needs the session cookie.
 
 ---
 
