@@ -228,6 +228,29 @@ export function StackForm({ stack, locations, onClose }: { stack?: Stack | undef
 
   const selectedScannedAp = validScannedAps.find(a => a.ssid === form.uplink_ssid);
 
+  const [isSavedPasswordAvailable, setIsSavedPasswordAvailable] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (form.mode !== 'repeater' || !form.uplink_ssid) {
+      setIsSavedPasswordAvailable(false);
+      return;
+    }
+    const ap = validScannedAps.find(a => a.ssid === form.uplink_ssid);
+    if (ap?.is_saved) {
+      setIsSavedPasswordAvailable(true);
+      return;
+    }
+    let active = true;
+    request<{ is_saved: boolean }>(`/wifi/saved-password?ssid=${encodeURIComponent(form.uplink_ssid)}`)
+      .then(res => {
+        if (active) setIsSavedPasswordAvailable(Boolean(res?.is_saved));
+      })
+      .catch(() => {
+        if (active) setIsSavedPasswordAvailable(false);
+      });
+    return () => { active = false; };
+  }, [form.mode, form.uplink_ssid, validScannedAps]);
+
   const set = (key: keyof FormData, value: string | boolean) => setForm(prev => ({ ...prev, [key]: value }));
   const selected = interfaces.find(iface => iface.name === form.ap_iface);
   const selectedInUse = stacks.find(s => s.id !== form.id && s.ap_iface === form.ap_iface);
@@ -462,6 +485,11 @@ export function StackForm({ stack, locations, onClose }: { stack?: Stack | undef
       }
       if (!form.uplink_ssid.trim()) {
         setMessage('Please specify the parent Wi-Fi SSID for repeater mode.');
+        setBusy(false);
+        return;
+      }
+      if (selectedScannedAp && selectedScannedAp.security !== 'Open' && !isSavedPasswordAvailable && !form.uplink_password.trim()) {
+        setMessage(`Parent Wi-Fi "${form.uplink_ssid}" is password protected and not saved on this machine. Please enter the Wi-Fi password.`);
         setBusy(false);
         return;
       }
@@ -734,7 +762,7 @@ export function StackForm({ stack, locations, onClose }: { stack?: Stack | undef
                           </option>
                           {validScannedAps.map(ap => (
                             <option key={`${ap.bssid}-${ap.ssid}`} value={ap.ssid}>
-                              {ap.ssid} · {ap.signal_percent}% ({ap.signal_dbm} dBm) · {ap.security} · Ch {ap.channel}
+                              {ap.is_saved ? '🔑 [Saved] ' : ''}{ap.ssid} · {ap.signal_percent}% ({ap.signal_dbm} dBm) · {ap.security} · Ch {ap.channel}
                             </option>
                           ))}
                           <option value="__custom__">✏️ Enter hidden or custom SSID manually...</option>
@@ -759,6 +787,7 @@ export function StackForm({ stack, locations, onClose }: { stack?: Stack | undef
                                 >
                                   <Wifi className="size-2.5" />
                                   <span className="truncate max-w-[120px]">{ap.ssid}</span>
+                                  {ap.is_saved && <span className="text-[9px] text-emerald-500 font-bold" title="Saved on machine">✓</span>}
                                   <span className="opacity-70 text-[9px]">{ap.signal_percent}%</span>
                                 </button>
                               );
@@ -790,7 +819,7 @@ export function StackForm({ stack, locations, onClose }: { stack?: Stack | undef
                           <datalist id="detected-ssids">
                             {validScannedAps.map(ap => (
                               <option key={ap.ssid} value={ap.ssid}>
-                                {ap.security} ({ap.signal_percent}% signal)
+                                {ap.is_saved ? '[Saved] ' : ''}{ap.security} ({ap.signal_percent}% signal)
                               </option>
                             ))}
                           </datalist>
@@ -815,25 +844,36 @@ export function StackForm({ stack, locations, onClose }: { stack?: Stack | undef
                   <div className="sm:col-span-2">
                     <div className="flex items-center justify-between">
                       <label className="label text-xs">Parent Wi-Fi Password</label>
-                      {selectedScannedAp && (
-                        <span className="text-[10px] font-mono">
-                          {selectedScannedAp.security === 'Open' ? (
-                            <span className="text-success font-medium flex items-center gap-1">
-                              <Check className="size-3" /> Open network (no password needed)
-                            </span>
-                          ) : (
-                            <span className="text-muted-foreground">Security: {selectedScannedAp.security}</span>
-                          )}
-                        </span>
-                      )}
+                      <span className="text-[10px] font-mono">
+                        {selectedScannedAp?.security === 'Open' ? (
+                          <span className="text-emerald-500 font-medium flex items-center gap-1">
+                            <Check className="size-3" /> Open network (no password needed)
+                          </span>
+                        ) : isSavedPasswordAvailable ? (
+                          <span className="text-emerald-500 font-medium flex items-center gap-1">
+                            <Check className="size-3" /> Saved on machine (leave blank to auto-use)
+                          </span>
+                        ) : (
+                          <span className="text-amber-500 font-medium flex items-center gap-1">
+                            <AlertCircle className="size-3" /> Password required (not saved on host)
+                          </span>
+                        )}
+                      </span>
                     </div>
                     <div className="relative mt-1">
                       <input
                         className="field text-xs pr-8 font-mono"
                         type={showParentPassword ? 'text' : 'password'}
+                        required={form.mode === 'repeater' && selectedScannedAp?.security !== 'Open' && !isSavedPasswordAvailable}
                         value={form.uplink_password}
                         onChange={e => set('uplink_password', e.target.value)}
-                        placeholder={selectedScannedAp?.security === 'Open' ? 'Not required for open network' : 'Leave blank if parent network is open'}
+                        placeholder={
+                          selectedScannedAp?.security === 'Open'
+                            ? 'Not required for open network'
+                            : isSavedPasswordAvailable
+                            ? 'Auto-using saved password from machine (or enter new to override)'
+                            : 'Enter parent Wi-Fi password (will be saved to laptop)'
+                        }
                       />
                       <button
                         type="button"
@@ -845,6 +885,15 @@ export function StackForm({ stack, locations, onClose }: { stack?: Stack | undef
                         {showParentPassword ? <EyeOff className="size-3.5" /> : <Eye className="size-3.5" />}
                       </button>
                     </div>
+                    {isSavedPasswordAvailable && !form.uplink_password ? (
+                      <p className="mt-1 text-[11px] text-emerald-600 dark:text-emerald-400 font-mono flex items-center gap-1">
+                        <Check className="size-3 inline shrink-0" /> Saved password on machine will be used automatically. You can leave this blank.
+                      </p>
+                    ) : !isSavedPasswordAvailable && selectedScannedAp?.security !== 'Open' ? (
+                      <p className="mt-1 text-[11px] text-muted-foreground font-mono">
+                        Password entered here will be saved to your laptop so future repeater stacks won't need to ask again.
+                      </p>
+                    ) : null}
                   </div>
                 )}
               </div>

@@ -32,6 +32,7 @@ export type ScannedAccessPoint = {
   frequency: number;
   channel: number;
   security: string;
+  is_saved?: boolean;
 };
 
 export async function vpnRequest<T>(path: string, token: string, options: RequestInit = {}): Promise<T> {

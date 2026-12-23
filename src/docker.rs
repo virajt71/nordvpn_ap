@@ -251,10 +251,52 @@ impl DockerManager {
             return Err(format!("Docker Compose stop failed: {}", stderr));
         }
 
+        self.cleanup_stack_interfaces(id);
         Ok(stdout)
     }
 
+    pub fn cleanup_stack_interfaces(&self, id: &str) {
+        let compose_path = self.get_stack_dir(id).join("docker-compose.yaml");
+        if let Ok(content) = fs::read_to_string(&compose_path) {
+            let mut uplink_iface = None;
+            let mut ap_iface = None;
+            for line in content.lines() {
+                let trimmed = line.trim();
+                if let Some(val) = trimmed.strip_prefix("- UPLINK_IFACE=") {
+                    let s = val.trim();
+                    if !s.is_empty() { uplink_iface = Some(s.to_string()); }
+                } else if let Some(val) = trimmed.strip_prefix("- AP_IFACE=") {
+                    let s = val.trim();
+                    if !s.is_empty() { ap_iface = Some(s.to_string()); }
+                }
+            }
+
+            if let Some(iface) = uplink_iface {
+                info!("Host safeguard: disconnecting uplink interface {} for stack {}", iface, id);
+                let _ = Command::new("pkill").args(["-9", "-f", &format!("dhclient.*{}", iface)]).output();
+                let _ = Command::new("pkill").args(["-9", "-f", &format!("udhcpc.*{}", iface)]).output();
+                let _ = Command::new("wpa_cli").args(["-i", &iface, "disconnect"]).output();
+                let _ = Command::new("wpa_cli").args(["-i", &iface, "terminate"]).output();
+                let _ = Command::new("iw").args(["dev", &iface, "disconnect"]).output();
+                let _ = Command::new("pkill").args(["-9", "-f", &format!("wpa_supplicant.*{}", iface)]).output();
+                let _ = Command::new("ip").args(["route", "del", "default", "dev", &iface, "metric", "200"]).output();
+                let _ = Command::new("ip").args(["route", "flush", "dev", &iface]).output();
+                let _ = Command::new("ip").args(["addr", "flush", "dev", &iface]).output();
+                let _ = Command::new("ip").args(["link", "set", &iface, "down"]).output();
+                let _ = Command::new("nmcli").args(["dev", "set", &iface, "managed", "yes"]).output();
+                let _ = Command::new("nmcli").args(["dev", "disconnect", &iface]).output();
+            }
+
+            if let Some(iface) = ap_iface {
+                let _ = Command::new("ip").args(["addr", "flush", "dev", &iface]).output();
+                let _ = Command::new("ip").args(["link", "set", &iface, "down"]).output();
+                let _ = Command::new("nmcli").args(["dev", "set", &iface, "managed", "yes"]).output();
+            }
+        }
+    }
+
     pub fn destroy_stack(&self, id: &str) -> Result<(), String> {
+        self.cleanup_stack_interfaces(id);
         let compose_path = self.get_stack_dir(id).join("docker-compose.yaml");
         if compose_path.exists() {
             info!("Tearing down docker compose for stack {}", id);

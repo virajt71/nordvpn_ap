@@ -288,6 +288,7 @@ pub fn create_router(state: AppState, api_token: Option<String>) -> Router {
         // Utils routes
         .route("/wifi/interfaces", get(list_wifi_interfaces))
         .route("/wifi/scan", get(scan_wifi_networks))
+        .route("/wifi/saved-password", get(check_saved_wifi_password))
         .route("/vpn/locations", get(list_vpn_locations))
         .route("/dns/adguard/detect", get(detect_adguard_dns))
         .route("/rfkill/unblock", post(unblock_rfkill))
@@ -419,7 +420,33 @@ async fn create_stack(
     }
     let uplink_iface = input.uplink_iface.unwrap_or_default();
     let uplink_ssid = input.uplink_ssid.unwrap_or_default();
-    let uplink_password = input.uplink_password.unwrap_or_default();
+    let mut uplink_password = input.uplink_password.unwrap_or_default();
+
+    // If repeater mode, manage saved Wi-Fi password
+    if mode == "repeater" {
+        if uplink_password.trim().is_empty() && !uplink_ssid.trim().is_empty() {
+            if let Some(saved) = wifi::get_saved_wifi_password(&uplink_ssid) {
+                tracing::info!("Auto-populated saved password from host for SSID '{}'", uplink_ssid);
+                uplink_password = saved;
+            } else {
+                // If scanned network is not open, require password
+                let aps = wifi::scan_access_points(if uplink_iface.is_empty() { None } else { Some(&uplink_iface) });
+                let is_open = aps.iter().any(|a| a.ssid == uplink_ssid && a.security.eq_ignore_ascii_case("Open"));
+                if !is_open && !aps.is_empty() {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({
+                            "error": format!("Parent Wi-Fi network '{}' is password protected and no saved password was found on this laptop. Please provide the Wi-Fi password.", uplink_ssid)
+                        }))
+                    ).into_response();
+                }
+            }
+        } else if !uplink_password.trim().is_empty() && !uplink_ssid.trim().is_empty() {
+            // Save entered password to host NetworkManager so future stacks or reconnects can use it without prompting
+            wifi::save_wifi_password_to_host(&uplink_ssid, &uplink_password);
+        }
+    }
+
     let mut adguard_dns = input.adguard_dns.unwrap_or_default();
     let mut adguard_dns_port = input.adguard_dns_port.unwrap_or(53);
 
@@ -566,7 +593,32 @@ async fn update_stack(
     if let Some(v) = input.vpn_enabled { updated.vpn_enabled = v; }
     if let Some(u) = input.uplink_iface { updated.uplink_iface = u; }
     if let Some(u) = input.uplink_ssid { updated.uplink_ssid = u; }
-    if let Some(u) = input.uplink_password { updated.uplink_password = u; }
+    if let Some(u) = input.uplink_password {
+        if !u.trim().is_empty() {
+            updated.uplink_password = u;
+        }
+    }
+    if updated.mode == "repeater" {
+        if updated.uplink_password.trim().is_empty() && !updated.uplink_ssid.trim().is_empty() {
+            if let Some(saved) = wifi::get_saved_wifi_password(&updated.uplink_ssid) {
+                tracing::info!("Auto-populated saved password from host for SSID '{}'", updated.uplink_ssid);
+                updated.uplink_password = saved;
+            } else {
+                let aps = wifi::scan_access_points(if updated.uplink_iface.is_empty() { None } else { Some(&updated.uplink_iface) });
+                let is_open = aps.iter().any(|a| a.ssid == updated.uplink_ssid && a.security.eq_ignore_ascii_case("Open"));
+                if !is_open && !aps.is_empty() {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({
+                            "error": format!("Parent Wi-Fi network '{}' is password protected and no saved password was found on this laptop. Please provide the Wi-Fi password.", updated.uplink_ssid)
+                        }))
+                    ).into_response();
+                }
+            }
+        } else if !updated.uplink_password.trim().is_empty() && !updated.uplink_ssid.trim().is_empty() {
+            wifi::save_wifi_password_to_host(&updated.uplink_ssid, &updated.uplink_password);
+        }
+    }
     if let Some(a) = input.adguard_dns { updated.adguard_dns = a; }
     if let Some(p) = input.adguard_dns_port { updated.adguard_dns_port = p; }
 
@@ -824,6 +876,23 @@ async fn scan_wifi_networks(
     let iface = query.iface.as_deref();
     let aps = wifi::scan_access_points(iface);
     Json(aps)
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SavedPasswordQuery {
+    pub ssid: String,
+}
+
+async fn check_saved_wifi_password(
+    Query(query): Query<SavedPasswordQuery>,
+) -> impl IntoResponse {
+    let saved_opt = wifi::get_saved_wifi_password(&query.ssid);
+    Json(json!({
+        "ssid": query.ssid,
+        "is_saved": saved_opt.is_some(),
+        "has_password": saved_opt.is_some(),
+        "password": saved_opt,
+    }))
 }
 
 async fn list_wifi_interfaces() -> impl IntoResponse {

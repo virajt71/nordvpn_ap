@@ -1,7 +1,8 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::process::Command;
 use std::fs;
-use tracing::warn;
+use tracing::{info, warn};
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct WifiInterface {
@@ -222,6 +223,8 @@ pub struct ScannedAccessPoint {
     pub frequency: u32,
     pub channel: u8,
     pub security: String,
+    #[serde(default)]
+    pub is_saved: bool,
 }
 
 pub fn dbm_to_percent(dbm: i32) -> u8 {
@@ -304,6 +307,7 @@ pub fn parse_iw_scan(output: &str) -> Vec<ScannedAccessPoint> {
             frequency: freq,
             channel: chan,
             security,
+            is_saved: false,
         };
 
         // If SSID already exists, keep the one with stronger signal
@@ -434,8 +438,14 @@ pub fn scan_access_points(preferred_iface: Option<&str>) -> Vec<ScannedAccessPoi
         if let Ok(out) = dump_res {
             if out.status.success() {
                 let stdout = String::from_utf8_lossy(&out.stdout);
-                let aps = parse_iw_scan(&stdout);
+                let mut aps = parse_iw_scan(&stdout);
                 if !aps.is_empty() {
+                    let saved_ssids = get_saved_ssids();
+                    for ap in &mut aps {
+                        if saved_ssids.contains(&ap.ssid) {
+                            ap.is_saved = true;
+                        }
+                    }
                     return aps;
                 }
             }
@@ -451,6 +461,7 @@ pub fn scan_access_points(preferred_iface: Option<&str>) -> Vec<ScannedAccessPoi
         if out.status.success() {
             let stdout = String::from_utf8_lossy(&out.stdout);
             let mut results = Vec::new();
+            let saved_ssids = get_saved_ssids();
             for line in stdout.lines() {
                 let parts: Vec<&str> = line.split(':').collect();
                 if parts.len() >= 5 {
@@ -465,6 +476,7 @@ pub fn scan_access_points(preferred_iface: Option<&str>) -> Vec<ScannedAccessPoi
                         && !ssid.chars().any(|c| c.is_control())
                     {
                         let signal_dbm = -100 + (signal_pct as i32 / 2);
+                        let is_saved = saved_ssids.contains(ssid);
                         let ap = ScannedAccessPoint {
                             ssid: ssid.to_string(),
                             bssid: bssid.to_string(),
@@ -481,6 +493,7 @@ pub fn scan_access_points(preferred_iface: Option<&str>) -> Vec<ScannedAccessPoi
                             } else {
                                 "Open".to_string()
                             },
+                            is_saved,
                         };
                         if !results.iter().any(|a: &ScannedAccessPoint| a.ssid == ap.ssid) {
                             results.push(ap);
@@ -496,6 +509,254 @@ pub fn scan_access_points(preferred_iface: Option<&str>) -> Vec<ScannedAccessPoi
     }
 
     Vec::new()
+}
+
+/// Query saved Wi-Fi SSIDs from NetworkManager (direct or via nsenter) or /etc/NetworkManager/system-connections
+pub fn get_saved_ssids() -> HashSet<String> {
+    let mut ssids = HashSet::new();
+
+    // Strategy 1: nsenter to query host NetworkManager
+    let ns_out = Command::new("nsenter")
+        .args(["-t", "1", "-m", "-u", "-i", "-n", "--", "nmcli", "-t", "-f", "NAME,80-11-wireless.ssid,TYPE", "connection", "show"])
+        .output();
+    if let Ok(o) = ns_out {
+        if o.status.success() {
+            parse_nmcli_connections(&String::from_utf8_lossy(&o.stdout), &mut ssids);
+        }
+    }
+
+    // Strategy 2: Direct nmcli on host
+    if ssids.is_empty() {
+        let direct_out = Command::new("nmcli")
+            .args(["-t", "-f", "NAME,80-11-wireless.ssid,TYPE", "connection", "show"])
+            .output();
+        if let Ok(o) = direct_out {
+            if o.status.success() {
+                parse_nmcli_connections(&String::from_utf8_lossy(&o.stdout), &mut ssids);
+            }
+        }
+    }
+
+    // Strategy 3: Check /etc/NetworkManager/system-connections/ via nsenter
+    if ssids.is_empty() {
+        let grep_out = Command::new("nsenter")
+            .args(["-t", "1", "-m", "--", "grep", "-rsh", "^ssid=", "/etc/NetworkManager/system-connections/"])
+            .output();
+        if let Ok(o) = grep_out {
+            if o.status.success() {
+                for line in String::from_utf8_lossy(&o.stdout).lines() {
+                    if let Some(val) = line.trim().strip_prefix("ssid=") {
+                        let s = val.trim();
+                        if !s.is_empty() {
+                            ssids.insert(s.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    ssids
+}
+
+fn parse_nmcli_connections(stdout: &str, ssids: &mut HashSet<String>) {
+    for line in stdout.lines() {
+        let parts: Vec<&str> = line.split(':').collect();
+        if parts.len() >= 2 {
+            let name = parts[0].trim();
+            let ssid = parts[1].trim();
+            let conn_type = parts.get(2).unwrap_or(&"").trim();
+            if conn_type.is_empty() || conn_type.contains("wireless") || conn_type.contains("wifi") || conn_type.contains("802-11") {
+                if !ssid.is_empty() {
+                    ssids.insert(ssid.to_string());
+                } else if !name.is_empty() {
+                    ssids.insert(name.to_string());
+                }
+            }
+        }
+    }
+}
+
+/// Query the host machine for a saved Wi-Fi password (PSK) for a given SSID
+pub fn get_saved_wifi_password(ssid: &str) -> Option<String> {
+    let clean = ssid.trim();
+    if clean.is_empty() {
+        return None;
+    }
+
+    // 1. Direct nmcli by connection name / SSID via nsenter
+    let ns_out = Command::new("nsenter")
+        .args(["-t", "1", "-m", "-u", "-i", "-n", "--", "nmcli", "-s", "-g", "80-11-wireless-security.psk", "connection", "show", clean])
+        .output();
+    if let Ok(o) = ns_out {
+        if o.status.success() {
+            let psk = String::from_utf8_lossy(&o.stdout).trim().to_string();
+            if !psk.is_empty() {
+                return Some(psk);
+            }
+        }
+    }
+
+    // 2. Direct nmcli on host
+    let direct_out = Command::new("nmcli")
+        .args(["-s", "-g", "80-11-wireless-security.psk", "connection", "show", clean])
+        .output();
+    if let Ok(o) = direct_out {
+        if o.status.success() {
+            let psk = String::from_utf8_lossy(&o.stdout).trim().to_string();
+            if !psk.is_empty() {
+                return Some(psk);
+            }
+        }
+    }
+
+    // 3. Search connection profiles matching 802-11-wireless.ssid via nsenter
+    let list_out = Command::new("nsenter")
+        .args(["-t", "1", "-m", "-u", "-i", "-n", "--", "nmcli", "-t", "-f", "NAME,80-11-wireless.ssid", "connection", "show"])
+        .output()
+        .or_else(|_| {
+            Command::new("nmcli")
+                .args(["-t", "-f", "NAME,80-11-wireless.ssid", "connection", "show"])
+                .output()
+        });
+    if let Ok(o) = list_out {
+        if o.status.success() {
+            for line in String::from_utf8_lossy(&o.stdout).lines() {
+                let parts: Vec<&str> = line.split(':').collect();
+                if parts.len() >= 2 && parts[1].trim() == clean {
+                    let conn_name = parts[0].trim();
+                    let psk_out = Command::new("nsenter")
+                        .args(["-t", "1", "-m", "-u", "-i", "-n", "--", "nmcli", "-s", "-g", "80-11-wireless-security.psk", "connection", "show", conn_name])
+                        .output()
+                        .or_else(|_| {
+                            Command::new("nmcli")
+                                .args(["-s", "-g", "80-11-wireless-security.psk", "connection", "show", conn_name])
+                                .output()
+                        });
+                    if let Ok(po) = psk_out {
+                        if po.status.success() {
+                            let psk = String::from_utf8_lossy(&po.stdout).trim().to_string();
+                            if !psk.is_empty() {
+                                return Some(psk);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 4. Inspect /etc/NetworkManager/system-connections/ via nsenter
+    let grep_out = Command::new("nsenter")
+        .args([
+            "-t", "1", "-m", "--",
+            "sh", "-c",
+            &format!("grep -l 'ssid={}' /etc/NetworkManager/system-connections/* 2>/dev/null | xargs grep '^psk=' 2>/dev/null", clean)
+        ])
+        .output();
+    if let Ok(o) = grep_out {
+        if o.status.success() {
+            let out_str = String::from_utf8_lossy(&o.stdout);
+            for line in out_str.lines() {
+                if let Some(val) = line.split('=').nth(1) {
+                    let psk = val.trim().to_string();
+                    if !psk.is_empty() {
+                        return Some(psk);
+                    }
+                }
+            }
+        }
+    }
+
+    None
+}
+
+/// Save Wi-Fi credentials to host NetworkManager so future connections don't require re-entering password
+pub fn save_wifi_password_to_host(ssid: &str, password: &str) -> bool {
+    let clean_ssid = ssid.trim();
+    let clean_psk = password.trim();
+    if clean_ssid.is_empty() || clean_psk.is_empty() {
+        return false;
+    }
+
+    info!("Persisting Wi-Fi credentials for SSID '{}' to host NetworkManager...", clean_ssid);
+
+    // 1. Check existing connection profile name via nsenter
+    let existing_con = Command::new("nsenter")
+        .args(["-t", "1", "-m", "-u", "-i", "-n", "--", "nmcli", "-t", "-f", "NAME,80-11-wireless.ssid", "connection", "show"])
+        .output()
+        .or_else(|_| {
+            Command::new("nmcli")
+                .args(["-t", "-f", "NAME,80-11-wireless.ssid", "connection", "show"])
+                .output()
+        })
+        .ok()
+        .and_then(|o| {
+            if o.status.success() {
+                for line in String::from_utf8_lossy(&o.stdout).lines() {
+                    let parts: Vec<&str> = line.split(':').collect();
+                    if parts.len() >= 2 && (parts[1].trim() == clean_ssid || parts[0].trim() == clean_ssid) {
+                        return Some(parts[0].trim().to_string());
+                    }
+                }
+            }
+            None
+        });
+
+    if let Some(con_name) = existing_con {
+        let _ = Command::new("nsenter")
+            .args([
+                "-t", "1", "-m", "-u", "-i", "-n", "--",
+                "nmcli", "connection", "modify", &con_name,
+                "802-11-wireless-security.key-mgmt", "wpa-psk",
+                "802-11-wireless-security.psk", clean_psk,
+            ])
+            .output()
+            .or_else(|_| {
+                Command::new("nmcli")
+                    .args([
+                        "connection", "modify", &con_name,
+                        "802-11-wireless-security.key-mgmt", "wpa-psk",
+                        "802-11-wireless-security.psk", clean_psk,
+                    ])
+                    .output()
+            });
+    } else {
+        // Create new connection via nsenter or host nmcli
+        let _ = Command::new("nsenter")
+            .args([
+                "-t", "1", "-m", "-u", "-i", "-n", "--",
+                "nmcli", "connection", "add", "type", "wifi",
+                "con-name", clean_ssid, "ssid", clean_ssid, "autoconnect", "no",
+                "wifi-sec.key-mgmt", "wpa-psk", "wifi-sec.psk", clean_psk,
+            ])
+            .output()
+            .or_else(|_| {
+                Command::new("nmcli")
+                    .args([
+                        "connection", "add", "type", "wifi",
+                        "con-name", clean_ssid, "ssid", clean_ssid, "autoconnect", "no",
+                        "wifi-sec.key-mgmt", "wpa-psk", "wifi-sec.psk", clean_psk,
+                    ])
+                    .output()
+            });
+    }
+
+    // Direct keyfile fallback in /etc/NetworkManager/system-connections/ via nsenter
+    let safe_ssid = clean_ssid.replace('/', "_");
+    let script = format!(
+        "if [ ! -f '/etc/NetworkManager/system-connections/{safe_ssid}.nmconnection' ]; then cat > '/etc/NetworkManager/system-connections/{safe_ssid}.nmconnection' <<'EOF'\n[connection]\nid={clean_ssid}\nuuid=$(cat /proc/sys/kernel/random/uuid 2>/dev/null || echo '{clean_ssid}')\ntype=wifi\nautoconnect=false\n\n[wifi]\nmode=infrastructure\nssid={clean_ssid}\n\n[wifi-security]\nkey-mgmt=wpa-psk\npsk={clean_psk}\n\n[ipv4]\nmethod=auto\n\n[ipv6]\nmethod=auto\nEOF\nchmod 600 '/etc/NetworkManager/system-connections/{safe_ssid}.nmconnection' 2>/dev/null || true\nfi\n"
+    );
+    let _ = Command::new("nsenter")
+        .args(["-t", "1", "-m", "--", "sh", "-c", &script])
+        .output();
+
+    let _ = Command::new("nsenter")
+        .args(["-t", "1", "-m", "-u", "-i", "-n", "--", "nmcli", "connection", "reload"])
+        .output()
+        .or_else(|_| Command::new("nmcli").args(["connection", "reload"]).output());
+
+    true
 }
 
 #[cfg(test)]
@@ -564,6 +825,23 @@ BSS aa:bb:cc:dd:ee:ff(on wlp0s20u2)
         assert_eq!(parsed[1].signal_dbm, -58);
         assert_eq!(parsed[1].channel, 1);
         assert_eq!(parsed[1].security, "WPA2");
+    }
+
+    #[test]
+    fn test_get_saved_wifi_password_graceful() {
+        assert_eq!(get_saved_wifi_password(""), None);
+        assert_eq!(get_saved_wifi_password("   "), None);
+        // Non-existent SSID should safely return None without crashing
+        assert_eq!(get_saved_wifi_password("NonExistentTestSsid999"), None);
+    }
+
+    #[test]
+    fn test_save_wifi_password_graceful() {
+        assert!(!save_wifi_password_to_host("", ""));
+        assert!(!save_wifi_password_to_host("SSID", ""));
+        assert!(!save_wifi_password_to_host("", "password"));
+        // Does not panic even when nsenter/nmcli is unavailable in sandbox
+        let _ = save_wifi_password_to_host("TestSSID", "testpassword");
     }
 }
 

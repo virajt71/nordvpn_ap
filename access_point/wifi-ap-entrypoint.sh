@@ -188,8 +188,8 @@ write_dnsmasq_conf() {
 
     local dns_opt
     if [[ -n "${ADGUARD_DNS:-}" && "${ADGUARD_DNS,,}" != "none" && "${ADGUARD_DNS,,}" != "false" ]]; then
-        # Directed to AP gateway IP; iptables DNAT redirects to external AdGuard Home
-        dns_opt="dhcp-option=6,${AP_IP}"
+        # Directed to AP gateway IP with public fallbacks; iptables DNAT intercepts to AdGuard Home when healthy
+        dns_opt="dhcp-option=6,${AP_IP},1.1.1.1,8.8.8.8"
     elif [[ "${VPN_ENABLED,,}" == "true" ]]; then
         # Standard NordVPN AP mode: NordVPN public DNS intercepted by iptables to local AdGuard
         dns_opt="dhcp-option=6,103.86.96.100,103.86.99.100"
@@ -218,6 +218,68 @@ uplink_ready() {
     [[ -n "$UPLINK_IFACE" ]] && ip -o -4 addr show "$UPLINK_IFACE" 2>/dev/null | grep "inet " >/dev/null 2>&1
 }
 
+save_host_wifi_credentials() {
+    local ssid="$1"
+    local psk="$2"
+    if [[ -z "$ssid" || -z "$psk" ]]; then
+        return 0
+    fi
+
+    log "Ensuring credentials for SSID '${ssid}' are saved on host machine NetworkManager..."
+
+    # Check if a connection profile with this SSID already exists in NetworkManager
+    local conn_id
+    conn_id=$(nsenter -t 1 -m -u -i -n -- nmcli -t -f NAME,80-11-wireless.ssid connection show 2>/dev/null \
+        | awk -F: -v target="$ssid" '$2 == target || $1 == target {print $1; exit}')
+
+    if [[ -n "$conn_id" ]]; then
+        log "Updating existing host NetworkManager profile '${conn_id}' with Wi-Fi password..."
+        nsenter -t 1 -m -u -i -n -- nmcli connection modify "$conn_id" \
+            802-11-wireless-security.key-mgmt wpa-psk \
+            802-11-wireless-security.psk "$psk" 2>/dev/null || true
+    else
+        log "Creating new host NetworkManager profile for '${ssid}'..."
+        nsenter -t 1 -m -u -i -n -- nmcli connection add type wifi \
+            con-name "$ssid" ssid "$ssid" autoconnect no \
+            wifi-sec.key-mgmt wpa-psk wifi-sec.psk "$psk" 2>/dev/null || \
+        nsenter -t 1 -m -u -i -n -- nmcli connection add type wifi \
+            con-name "$ssid" ssid "$ssid" autoconnect no \
+            -- 802-11-wireless-security.key-mgmt wpa-psk 802-11-wireless-security.psk "$psk" 2>/dev/null || true
+    fi
+
+    # Keyfile backup in /etc/NetworkManager/system-connections/
+    local safe_ssid="${ssid//\//_}"
+    local keyfile="/etc/NetworkManager/system-connections/${safe_ssid}.nmconnection"
+    nsenter -t 1 -m -- sh -c "
+        if [ ! -f '$keyfile' ]; then
+            cat > '$keyfile' <<'EOF'
+[connection]
+id=${ssid}
+uuid=\$(cat /proc/sys/kernel/random/uuid 2>/dev/null || echo '${RANDOM}-\${RANDOM}')
+type=wifi
+autoconnect=false
+
+[wifi]
+mode=infrastructure
+ssid=${ssid}
+
+[wifi-security]
+key-mgmt=wpa-psk
+psk=${psk}
+
+[ipv4]
+method=auto
+
+[ipv6]
+method=auto
+EOF
+            chmod 600 '$keyfile' 2>/dev/null || true
+        fi
+    " 2>/dev/null || true
+
+    nsenter -t 1 -m -u -i -n -- nmcli connection reload 2>/dev/null || true
+}
+
 # Connect UPLINK_IFACE in repeater mode (wpa_supplicant STA) or validate in bridge mode
 connect_uplink() {
     [[ -n "$UPLINK_IFACE" ]] || return 0
@@ -230,14 +292,57 @@ connect_uplink() {
 
         ip link set "$UPLINK_IFACE" down 2>/dev/null || true
         ip addr flush dev "$UPLINK_IFACE" 2>/dev/null || true
+        pkill -9 -f "dhclient.*$UPLINK_IFACE" 2>/dev/null || true
+        pkill -9 -f "udhcpc.*$UPLINK_IFACE" 2>/dev/null || true
+        pkill -9 -f "wpa_supplicant.*$UPLINK_IFACE" 2>/dev/null || true
+        rm -rf "/var/run/wpa_supplicant/$UPLINK_IFACE" 2>/dev/null || true
         mkdir -p /var/run/wpa_supplicant
 
+        # If no password was passed in configuration, check host machine for saved credentials
+        if [[ -z "${UPLINK_PASSWORD:-}" ]]; then
+            log "No password provided in configuration for SSID '${UPLINK_SSID}'. Checking host for saved password..."
+            local saved_psk=""
+
+            # 1. Query nmcli directly by connection name / SSID
+            saved_psk=$(nsenter -t 1 -m -u -i -n -- nmcli -s -g 80-11-wireless-security.psk connection show "$UPLINK_SSID" 2>/dev/null || true)
+
+            # 2. Match connection profile whose 802-11-wireless.ssid matches $UPLINK_SSID
+            if [[ -z "$saved_psk" ]]; then
+                local conn_id
+                conn_id=$(nsenter -t 1 -m -u -i -n -- nmcli -t -f NAME,80-11-wireless.ssid connection show 2>/dev/null \
+                    | awk -F: -v target="$UPLINK_SSID" '$2 == target {print $1; exit}')
+                if [[ -n "$conn_id" ]]; then
+                    saved_psk=$(nsenter -t 1 -m -u -i -n -- nmcli -s -g 80-11-wireless-security.psk connection show "$conn_id" 2>/dev/null || true)
+                fi
+            fi
+
+            # 3. Direct inspection of /etc/NetworkManager/system-connections/
+            if [[ -z "$saved_psk" ]]; then
+                saved_psk=$(nsenter -t 1 -m -- grep -rsh -A 10 "ssid=${UPLINK_SSID}" /etc/NetworkManager/system-connections/ 2>/dev/null \
+                    | grep -E "^psk=" | head -1 | cut -d= -f2- || true)
+            fi
+
+            # 4. Check iwd (/var/lib/iwd/*.psk)
+            if [[ -z "$saved_psk" ]]; then
+                saved_psk=$(nsenter -t 1 -m -- grep -rsh "^Passphrase=" "/var/lib/iwd/${UPLINK_SSID}.psk" 2>/dev/null \
+                    | head -1 | cut -d= -f2- || true)
+            fi
+
+            if [[ -n "$saved_psk" ]]; then
+                log "Found saved password on host machine for '${UPLINK_SSID}'! Using saved credentials."
+                UPLINK_PASSWORD="$saved_psk"
+            else
+                log "No saved password found on host for '${UPLINK_SSID}'."
+            fi
+        fi
+
         if [[ -n "$UPLINK_PASSWORD" ]]; then
+            save_host_wifi_credentials "$UPLINK_SSID" "$UPLINK_PASSWORD"
             wpa_passphrase "$UPLINK_SSID" "$UPLINK_PASSWORD" > "/tmp/uplink-${COUNTRY}.conf"
-            pkill -f "wpa_supplicant -i $UPLINK_IFACE" 2>/dev/null || true
             wpa_supplicant -B -i "$UPLINK_IFACE" -c "/tmp/uplink-${COUNTRY}.conf" -f "/tmp/wpa-${COUNTRY}.log"
         else
-            pkill -f "wpa_supplicant -i $UPLINK_IFACE" 2>/dev/null || true
+            log "WARNING: No password provided and no saved password found on host for '${UPLINK_SSID}'."
+            log "Attempting open connection (key_mgmt=NONE). If '${UPLINK_SSID}' requires a password, please re-create the stack and enter the Wi-Fi password."
             cat > "/tmp/uplink-${COUNTRY}.conf" <<EOF
 network={
     ssid="${UPLINK_SSID}"
@@ -263,19 +368,44 @@ EOF
             echo "$resolv_backup" > /etc/resolv.conf 2>/dev/null || true
         fi
 
-        # If primary host ethernet (eno1/eth0) default route exists, remove redundant default route in main table
-        # (Table $ROUTING_TABLE manages the AP client traffic through $UPLINK_IFACE)
-        local primary_dev
-        primary_dev=$(ip route show default 2>/dev/null | grep -v "$UPLINK_IFACE" | awk 'NR==1{print $5}' || true)
-        if [[ -n "$primary_dev" ]]; then
-            ip route del default dev "$UPLINK_IFACE" 2>/dev/null || true
-        fi
-
         for i in $(seq 1 30); do
             if uplink_ready; then
                 local ul_ip
                 ul_ip=$(ip -o -4 addr show "$UPLINK_IFACE" 2>/dev/null | awk 'NR==1{print $4}' || true)
                 log "Uplink up: ${ul_ip} dev ${UPLINK_IFACE}"
+
+                # Manage host main table default route:
+                # If a primary interface (e.g. eno1) exists, avoid overriding it, but maintain
+                # a metric 200 fallback route on whatever $UPLINK_IFACE is active so host services
+                # (like AdGuard Home) can route via $UPLINK_IFACE if the primary network drops.
+                local primary_dev
+                primary_dev=$(ip route show default 2>/dev/null | grep -v "$UPLINK_IFACE" | awk 'NR==1{print $5}' || true)
+                if [[ -n "$primary_dev" ]]; then
+                    ip route del default dev "$UPLINK_IFACE" metric 0 2>/dev/null || true
+                    ip route del default dev "$UPLINK_IFACE" 2>/dev/null || true
+
+                    local ul_gw=""
+                    if [[ -f /var/lib/dhcp/dhclient.leases ]]; then
+                        ul_gw=$(awk -v iface="$UPLINK_IFACE" '
+                            $1 == "interface" && $2 ~ iface { in_iface=1 }
+                            in_iface && $1 == "option" && $2 == "routers" { sub(/;/, "", $3); gw=$3 }
+                            in_iface && $1 == "}" { in_iface=0 }
+                            END { if (gw) print gw }
+                        ' /var/lib/dhcp/dhclient.leases 2>/dev/null || true)
+                    fi
+                    if [[ -z "$ul_gw" ]]; then
+                        local dev_ip_only
+                        dev_ip_only=$(echo "$ul_ip" | cut -d/ -f1)
+                        if [[ -n "$dev_ip_only" ]]; then
+                            ul_gw=$(echo "$dev_ip_only" | awk -F. '{print $1"."$2"."$3".1"}')
+                        fi
+                    fi
+                    if [[ -n "$ul_gw" ]]; then
+                        log "Configuring host fallback default route via ${ul_gw} dev ${UPLINK_IFACE} metric 200..."
+                        ip route replace default via "$ul_gw" dev "$UPLINK_IFACE" metric 200 onlink 2>/dev/null || true
+                    fi
+                fi
+
                 return 0
             fi
             sleep 1
@@ -449,7 +579,7 @@ EOF
     log "VPN overlay routing active"
 }
 
-# ─── Heal local AdGuard Home shim connectivity ───────────────────────────────
+# ─── Heal and switch AdGuard Home upstream connectivity ──────────────────────
 heal_adguard_upstream() {
     local shim_iface=""
     if ip link show adguard-shim &>/dev/null; then
@@ -458,27 +588,169 @@ heal_adguard_upstream() {
 
     local target_uplink="${UPLINK_IFACE}"
     if [[ -z "$target_uplink" ]]; then
-        target_uplink=$(ip route show default | awk '{print $5}' | head -1)
+        target_uplink=$(ip route show default 2>/dev/null | awk '{print $5}' | head -1)
     fi
 
-    if [[ -n "$shim_iface" && -n "$target_uplink" ]]; then
-        iptables -D FORWARD -i "$shim_iface" -o "$target_uplink" -j ACCEPT 2>/dev/null || true
-        iptables -I FORWARD 1 -i "$shim_iface" -o "$target_uplink" -j ACCEPT
-        if [[ -n "${ADGUARD_DNS:-}" ]]; then
-            iptables -t nat -D POSTROUTING -s "$ADGUARD_DNS" -o "$target_uplink" -j MASQUERADE 2>/dev/null || true
-            iptables -t nat -A POSTROUTING -s "$ADGUARD_DNS" -o "$target_uplink" -j MASQUERADE
+    [[ -z "$shim_iface" || -z "$target_uplink" ]] && return 0
+
+    # Discover main/parent device of the shim interface (e.g. adguard-shim@eno1 -> eno1)
+    local main_dev
+    main_dev=$(ip -d link show "$shim_iface" 2>/dev/null | awk -F'[@:]' '/adguard-shim@/{print $2}' | awk '{print $1}')
+    if [[ -z "$main_dev" ]]; then
+        main_dev=$(ip route show default 2>/dev/null | grep -v "$target_uplink" | awk 'NR==1{print $5}' || true)
+    fi
+    [[ -z "$main_dev" ]] && main_dev="eno1"
+
+    # Forwarding & NAT between adguard-shim and uplink
+    iptables -D FORWARD -i "$shim_iface" -o "$target_uplink" -j ACCEPT 2>/dev/null || true
+    iptables -I FORWARD 1 -i "$shim_iface" -o "$target_uplink" -j ACCEPT
+    if [[ -n "${ADGUARD_DNS:-}" ]]; then
+        iptables -t nat -D POSTROUTING -s "$ADGUARD_DNS" -o "$target_uplink" -j MASQUERADE 2>/dev/null || true
+        iptables -t nat -A POSTROUTING -s "$ADGUARD_DNS" -o "$target_uplink" -j MASQUERADE
+    fi
+
+    local shim_ip
+    shim_ip=$(ip -o -4 addr show dev "$shim_iface" 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -1)
+
+    # Dynamic container discovery: find any container matching adguard or ancestor image
+    local agh_container=""
+    agh_container=$(nsenter -t 1 -m -u -i -n -- docker ps --filter "ancestor=adguard/adguardhome" --format '{{.Names}}' 2>/dev/null | head -1 || true)
+    if [[ -z "$agh_container" ]]; then
+        agh_container=$(nsenter -t 1 -m -u -i -n -- docker ps --format '{{.Names}}' 2>/dev/null | grep -i adguard | head -1 || true)
+    fi
+
+    [[ -z "$agh_container" || -z "$shim_ip" ]] && return 0
+
+    local c_iface
+    c_iface=$(nsenter -t 1 -m -u -i -n -- docker exec "$agh_container" ip route show default 2>/dev/null | awk 'NR==1{print $5}' || true)
+    c_iface="${c_iface:-eth0}"
+
+    local current_c_gw
+    current_c_gw=$(nsenter -t 1 -m -u -i -n -- docker exec "$agh_container" ip route show default 2>/dev/null | awk 'NR==1{print $3}' || true)
+
+    # Check if main_dev (e.g. eno1) has internet connectivity
+    local main_has_internet=false
+    if ip link show "$main_dev" &>/dev/null && [ "$(cat /sys/class/net/"$main_dev"/operstate 2>/dev/null)" != "down" ]; then
+        if ping -c 1 -w 1 -I "$main_dev" 1.1.1.1 &>/dev/null; then
+            main_has_internet=true
+        fi
+    fi
+
+    if [[ "$main_has_internet" == "true" ]]; then
+        # SWITCHBACK: Main network is up with internet. Restore AdGuard container route via main network gateway!
+        local main_gw=""
+        main_gw=$(ip route show default dev "$main_dev" 2>/dev/null | awk 'NR==1{print $3}' || true)
+        if [[ -z "$main_gw" ]]; then
+            local main_ip
+            main_ip=$(ip -o -4 addr show dev "$main_dev" 2>/dev/null | awk 'NR==1{print $4}' | cut -d/ -f1 || true)
+            [[ -n "$main_ip" ]] && main_gw=$(echo "$main_ip" | awk -F. '{print $1"."$2"."$3".1"}')
         fi
 
-        local shim_ip
-        shim_ip=$(ip -o -4 addr show dev "$shim_iface" 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -1)
-
-        local agh_running
-        agh_running=$(nsenter -t 1 -m -u -i -n -- docker ps --format '{{.Names}}' 2>/dev/null | grep -E '^adguardhome$' || true)
-        if [[ -n "$agh_running" && -n "$shim_ip" ]]; then
-            if ! nsenter -t 1 -m -u -i -n -- docker exec adguardhome ping -c 1 -w 2 1.1.1.1 &>/dev/null; then
-                log "AdGuard Home cannot reach internet — adjusting route via ${shim_iface} (${shim_ip})..."
-                nsenter -t 1 -m -u -i -n -- docker exec adguardhome ip route replace default via "$shim_ip" dev eth0 2>/dev/null || true
+        if [[ -n "$main_gw" && "$current_c_gw" != "$main_gw" ]]; then
+            log "Primary network (${main_dev}) internet RESTORED! Switching AdGuard Home (${agh_container}) route back to ${main_gw} via ${c_iface}..."
+            nsenter -t 1 -m -u -i -n -- docker exec "$agh_container" ip route replace default via "$main_gw" dev "$c_iface" 2>/dev/null || true
+        fi
+    else
+        # FAILOVER: Main network has NO internet or is down. If AdGuard cannot reach internet, route via shim to uplink!
+        if ! nsenter -t 1 -m -u -i -n -- docker exec "$agh_container" ping -c 1 -w 1 1.1.1.1 &>/dev/null; then
+            if [[ "$current_c_gw" != "$shim_ip" ]]; then
+                log "AdGuard Home (${agh_container}) cannot reach internet via ${main_dev} — routing via ${shim_iface} (${shim_ip}) to ${target_uplink}..."
+                nsenter -t 1 -m -u -i -n -- docker exec "$agh_container" ip route replace default via "$shim_ip" dev "$c_iface" 2>/dev/null || true
             fi
+        fi
+    fi
+}
+
+# ─── Dynamic DNS Health Check & Fast Failover / Switchback ────────────────────
+check_and_heal_dns() {
+    [[ -z "${ADGUARD_DNS:-}" || "${ADGUARD_DNS,,}" == "none" || "${ADGUARD_DNS,,}" == "false" ]] && return 0
+
+    local is_healthy=false
+
+    # Instant check: if adguard-shim link is down, fail immediately (0ms)
+    local link_down=false
+    if ip link show adguard-shim &>/dev/null; then
+        if [ "$(cat /sys/class/net/adguard-shim/carrier 2>/dev/null)" = "0" ] || [ "$(cat /sys/class/net/adguard-shim/operstate 2>/dev/null)" = "down" ]; then
+            link_down=true
+        fi
+    fi
+
+    if [[ "$link_down" == "false" ]]; then
+        # Fast 1-second DNS probe
+        if command -v dig &>/dev/null; then
+            if timeout 1 dig +time=1 +tries=1 "@${ADGUARD_DNS}" -p "${ADGUARD_DNS_PORT:-53}" google.com >/dev/null 2>&1; then
+                is_healthy=true
+            fi
+        elif command -v nslookup &>/dev/null; then
+            if timeout 1 nslookup -timeout=1 google.com "${ADGUARD_DNS}" >/dev/null 2>&1; then
+                is_healthy=true
+            fi
+        elif ping -c 1 -w 1 "${ADGUARD_DNS}" >/dev/null 2>&1; then
+            is_healthy=true
+        fi
+    fi
+
+    # Detect fallback DNS for $UPLINK_IFACE
+    local fallback_dns="1.1.1.1"
+    if [[ -n "${UPLINK_IFACE:-}" && -f /var/lib/dhcp/dhclient.leases ]]; then
+        local lease_dns
+        lease_dns=$(awk -v iface="$UPLINK_IFACE" '
+            $1 == "interface" && $2 ~ iface { in_iface=1 }
+            in_iface && $1 == "option" && $2 == "domain-name-servers" { sub(/;/, "", $3); sub(/,/, "", $3); dns=$3 }
+            in_iface && $1 == "}" { in_iface=0 }
+            END { if (dns) print dns }
+        ' /var/lib/dhcp/dhclient.leases 2>/dev/null || true)
+        if [[ -n "$lease_dns" && "$lease_dns" != "127."* && "$lease_dns" != "${ADGUARD_DNS}" ]]; then
+            fallback_dns="$lease_dns"
+        fi
+    fi
+
+    local current_target
+    current_target=$(iptables -t nat -L PREROUTING -n 2>/dev/null \
+        | awk -v dev="$AP_IFACE" '$0 ~ dev && $0 ~ /dpt:53/ && $0 ~ /to:/ {for(i=1;i<=NF;i++) if($i ~ /^to:/) {sub(/^to:/,"",$i); print $i; exit}}' || true)
+
+    local expected_adguard="${ADGUARD_DNS}:${ADGUARD_DNS_PORT:-53}"
+    local expected_fallback="${fallback_dns}:53"
+
+    if [[ "$is_healthy" == "true" ]]; then
+        if [[ "$current_target" != "$expected_adguard" ]]; then
+            log "AdGuard Home (${ADGUARD_DNS}) is HEALTHY. Switching DNS interception back to AdGuard Home..."
+            while true; do
+                local rnum
+                rnum=$(iptables -t nat -L PREROUTING -v -n --line-numbers 2>/dev/null \
+                    | awk -v dev="$AP_IFACE" '$0 ~ dev && $0 ~ /dpt:53/ && $0 ~ /to:/ && !found {found=$1} END {if (found) print found}' || true)
+                [[ -z "$rnum" ]] && break
+                iptables -t nat -D PREROUTING "$rnum" 2>/dev/null || break
+            done
+
+            iptables -t nat -I PREROUTING 1 -i "$AP_IFACE" -p udp --dport 53 \
+                -j DNAT --to-destination "$expected_adguard"
+            iptables -t nat -I PREROUTING 2 -i "$AP_IFACE" -p tcp --dport 53 \
+                -j DNAT --to-destination "$expected_adguard"
+
+            # Block DoT (port 853) so private DNS cannot bypass AdGuard
+            iptables -D FORWARD -i "$AP_IFACE" -p tcp --dport 853 -j REJECT --reject-with tcp-reset 2>/dev/null || true
+            iptables -I FORWARD 1 -i "$AP_IFACE" -p tcp --dport 853 -j REJECT --reject-with tcp-reset
+        fi
+    else
+        if [[ "$current_target" != "$expected_fallback" ]]; then
+            warn "AdGuard Home (${ADGUARD_DNS}) is UNRESPONSIVE. Fast-failing over DNS to ${fallback_dns} via ${UPLINK_IFACE:-uplink}..."
+            warn "AdGuard Home (${ADGUARD_DNS}) is UNRESPONSIVE. Failing over to ${UPLINK_IFACE:-uplink} DNS (${fallback_dns}) to maintain internet..."
+            while true; do
+                local rnum
+                rnum=$(iptables -t nat -L PREROUTING -v -n --line-numbers 2>/dev/null \
+                    | awk -v dev="$AP_IFACE" '$0 ~ dev && $0 ~ /dpt:53/ && $0 ~ /to:/ && !found {found=$1} END {if (found) print found}' || true)
+                [[ -z "$rnum" ]] && break
+                iptables -t nat -D PREROUTING "$rnum" 2>/dev/null || break
+            done
+
+            iptables -t nat -I PREROUTING 1 -i "$AP_IFACE" -p udp --dport 53 \
+                -j DNAT --to-destination "$expected_fallback"
+            iptables -t nat -I PREROUTING 2 -i "$AP_IFACE" -p tcp --dport 53 \
+                -j DNAT --to-destination "$expected_fallback"
+
+            # Allow DoT (port 853) during failover so clients with Private DNS can resolve
+            iptables -D FORWARD -i "$AP_IFACE" -p tcp --dport 853 -j REJECT --reject-with tcp-reset 2>/dev/null || true
         fi
     fi
 }
@@ -501,12 +773,7 @@ setup_dns_redirect() {
     iptables -t nat -D PREROUTING -i "$AP_IFACE" -p tcp --dport 80 -d "$AP_IP" -j DNAT 2>/dev/null || true
 
     if [[ -n "${ADGUARD_DNS:-}" && "${ADGUARD_DNS,,}" != "none" && "${ADGUARD_DNS,,}" != "false" ]]; then
-        log "Redirecting DNS → external AdGuard Home at ${ADGUARD_DNS}:${ADGUARD_DNS_PORT}..."
-
-        iptables -t nat -I PREROUTING 1 -i "$AP_IFACE" -p udp --dport 53 \
-            -j DNAT --to-destination "${ADGUARD_DNS}:${ADGUARD_DNS_PORT}"
-        iptables -t nat -I PREROUTING 2 -i "$AP_IFACE" -p tcp --dport 53 \
-            -j DNAT --to-destination "${ADGUARD_DNS}:${ADGUARD_DNS_PORT}"
+        log "Setting up DNS redirection for external AdGuard Home (${ADGUARD_DNS}:${ADGUARD_DNS_PORT})..."
 
         iptables -t nat -D POSTROUTING -d "$ADGUARD_DNS" -p udp --dport "$ADGUARD_DNS_PORT" -j MASQUERADE 2>/dev/null || true
         iptables -t nat -D POSTROUTING -d "$ADGUARD_DNS" -p tcp --dport "$ADGUARD_DNS_PORT" -j MASQUERADE 2>/dev/null || true
@@ -518,11 +785,8 @@ setup_dns_redirect() {
         iptables -I FORWARD 1 -i "$AP_IFACE" -p udp --dport 53 -j ACCEPT
         iptables -I FORWARD 2 -i "$AP_IFACE" -p tcp --dport 53 -j ACCEPT
 
-        # Block DNS-over-TLS (port 853) with RST so devices cannot bypass AdGuard
-        iptables -D FORWARD -i "$AP_IFACE" -p tcp --dport 853 -j REJECT --reject-with tcp-reset 2>/dev/null || true
-        iptables -I FORWARD 1 -i "$AP_IFACE" -p tcp --dport 853 -j REJECT --reject-with tcp-reset
-
         heal_adguard_upstream
+        check_and_heal_dns
     elif [[ "${VPN_ENABLED,,}" == "true" && -n "$gpid" ]]; then
         local gip
         gip=$(nsenter -t "$gpid" -n -- ip addr show eth0 2>/dev/null | awk '/inet /{print $2}' | cut -d/ -f1)
@@ -550,7 +814,6 @@ cleanup() {
     log "Shutting down access point..."
     pkill -f "hostapd /tmp/hostapd-${COUNTRY}.conf" 2>/dev/null || true
     pkill -f "dnsmasq --conf-file=/tmp/dnsmasq-${COUNTRY}.conf" 2>/dev/null || true
-    pkill -f "wpa_supplicant -i $UPLINK_IFACE" 2>/dev/null || true
 
     ip rule del to "$AP_SUBNET" lookup main 2>/dev/null || true
     ip rule del to "$ADGUARD_DNS" lookup main 2>/dev/null || true
@@ -575,9 +838,28 @@ cleanup() {
     fi
 
     if [[ -n "${UPLINK_IFACE:-}" ]]; then
+        log "Disconnecting and tearing down uplink interface ${UPLINK_IFACE}..."
+        pkill -9 -f "dhclient.*${UPLINK_IFACE}" 2>/dev/null || true
+        pkill -9 -f "udhcpc.*${UPLINK_IFACE}" 2>/dev/null || true
+
+        wpa_cli -i "$UPLINK_IFACE" disconnect 2>/dev/null || true
+        wpa_cli -i "$UPLINK_IFACE" terminate 2>/dev/null || true
+        iw dev "$UPLINK_IFACE" disconnect 2>/dev/null || true
+        pkill -9 -f "wpa_supplicant.*${UPLINK_IFACE}" 2>/dev/null || true
+
+        ip route del default dev "$UPLINK_IFACE" metric 200 2>/dev/null || true
+        ip route flush dev "$UPLINK_IFACE" 2>/dev/null || true
         iptables -t nat -D POSTROUTING -s "$AP_SUBNET" -o "$UPLINK_IFACE" -j MASQUERADE 2>/dev/null || true
         iptables -D FORWARD -i "$AP_IFACE" -o "$UPLINK_IFACE" -j ACCEPT 2>/dev/null || true
         iptables -D FORWARD -i "$UPLINK_IFACE" -o "$AP_IFACE" -j ACCEPT 2>/dev/null || true
+
+        ip addr flush dev "$UPLINK_IFACE" 2>/dev/null || true
+        ip link set "$UPLINK_IFACE" down 2>/dev/null || true
+
+        nsenter -t 1 -m -u -i -n -- nmcli dev set "$UPLINK_IFACE" managed yes 2>/dev/null || true
+        nsenter -t 1 -m -u -i -n -- nmcli dev disconnect "$UPLINK_IFACE" 2>/dev/null || true
+
+        rm -rf /var/run/wpa_supplicant/"$UPLINK_IFACE" "/tmp/uplink-${COUNTRY}.conf" "/tmp/wpa-${COUNTRY}.log" "/tmp/dhclient-${COUNTRY}.conf" 2>/dev/null || true
     fi
 
     iptables -D FORWARD -i "$AP_IFACE" -p tcp --dport 853 -j REJECT --reject-with tcp-reset 2>/dev/null || true
@@ -851,9 +1133,24 @@ echo "║  DNS     : Upstream / Public DNS"
 fi
 echo "╚═══════════════════════════════════════════════════════════╝"
 
-# 10. Monitor loop
+# 10. Monitor loop (fast 2s DNS probe cycle + 10s system recovery cycle)
+LOOP_TICKS=0
 while true; do
-    sleep 15
+    sleep 2
+
+    # Fast 2s cycle: check AdGuard upstream routing & repeater-ap DNS health for fast failover/switchback
+    if [[ -n "${ADGUARD_DNS:-}" && "${ADGUARD_DNS,,}" != "none" && "${ADGUARD_DNS,,}" != "false" ]]; then
+        heal_adguard_upstream || true
+        check_and_heal_dns || true
+    fi
+
+    LOOP_TICKS=$((LOOP_TICKS + 1))
+    if [[ "$LOOP_TICKS" -ge 1000 ]]; then LOOP_TICKS=0; fi
+
+    # Run heavier checks every 10 seconds (every 5 ticks of 2s)
+    if [[ $((LOOP_TICKS % 5)) -ne 0 ]]; then
+        continue
+    fi
 
     # 1. Restart hostapd if it died with automated self-healing & unblocking
     if [[ -z "${HOSTAPD_PID:-}" ]] || ! kill -0 "$HOSTAPD_PID" 2>/dev/null; then
@@ -871,12 +1168,7 @@ while true; do
         fi
     fi
 
-    # 3. Heal AdGuard routes if configured
-    if [[ -n "${ADGUARD_DNS:-}" && "${ADGUARD_DNS,,}" != "none" && "${ADGUARD_DNS,,}" != "false" ]]; then
-        heal_adguard_upstream || true
-    fi
-
-    # 4. If VPN enabled, check if gluetun reconnected
+    # 3. If VPN enabled, check if gluetun reconnected
     if [[ "${VPN_ENABLED,,}" == "true" ]]; then
         CURRENT_PID=$(find_vpn_pid 2>/dev/null || true)
         if [[ -z "$CURRENT_PID" ]]; then
