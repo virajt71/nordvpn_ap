@@ -11,7 +11,7 @@ import { useEffect, type ReactNode } from "react";
 import { Button } from "@/components/ui/button";
 
 import appCss from "../styles.css?url";
-import { VpnShell } from "../components/vpn-shell";
+import { VpnShell } from "../components/layout/vpn-shell";
 
 function NotFoundComponent() {
   return (

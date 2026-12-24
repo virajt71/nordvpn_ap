@@ -32,6 +32,12 @@ export function VpnProvider({ children }: { children: ReactNode }) {
     } finally { setLoading(false); }
   }, [request]);
   useEffect(() => { void refresh(); const timer = window.setInterval(() => void refresh(), 30000); return () => window.clearInterval(timer); }, [refresh]);
+  const failed = Boolean(error);
+  useEffect(() => {
+    if (!failed) return;
+    const timer = window.setInterval(() => void refresh(), 3000);
+    return () => window.clearInterval(timer);
+  }, [failed, refresh]);
   useEffect(() => {
     if (!health) return;
     let socket: WebSocket | null = null;

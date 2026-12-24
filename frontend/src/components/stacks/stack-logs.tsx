@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Check, Copy, RefreshCw, Terminal, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { useVpn } from './vpn-provider';
+import { useVpn } from '@/components/layout/vpn-provider';
 import type { Logs } from '@/lib/vpn';
 import { copyToClipboard } from '@/lib/clipboard';
 

@@ -60,7 +60,10 @@ In both cases port 853 is rejected, so private DNS (DNS-over-TLS) cannot be used
 
 | Path | Contents |
 |---|---|
-| `src/` | Rust server: `api.rs`, `auth.rs`, `config.rs`, `docker.rs`, `wifi.rs` |
+| `src/main.rs` | Server entry point |
+| `src/api/` | Routes and handlers: `stacks`, `credentials`, `system`, `status` (live feed), `scheduler` |
+| `src/host/` | What touches the host: `docker.rs`, `wifi.rs` |
+| `src/auth.rs`, `src/config.rs` | Login and sessions; saved settings |
 | `access_point/` | Access point image and its entrypoint script |
-| `frontend/` | React dashboard, built into `static/` |
+| `frontend/` | React dashboard, built into `static/`; components are grouped into `auth/`, `layout/`, `stacks/` and `ui/` |
 | `scripts/` | Host pre-flight check |

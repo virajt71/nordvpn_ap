@@ -27,12 +27,12 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
-import { OfflineNotice, PageHeading, StatusDot } from '@/components/vpn-shell';
-import { useVpn } from '@/components/vpn-provider';
-import { StackForm } from '@/components/stack-form';
-import { StackLogs } from '@/components/stack-logs';
-import { TrafficPath } from '@/components/traffic-path';
-import type { Location, Stack } from '@/lib/vpn';
+import { OfflineNotice, PageHeading, StatusDot } from '@/components/layout/vpn-shell';
+import { useVpn } from '@/components/layout/vpn-provider';
+import { StackForm } from '@/components/stacks/stack-form';
+import { StackLogs } from '@/components/stacks/stack-logs';
+import { TrafficPath } from '@/components/stacks/traffic-path';
+import { ConnectionError, type Location, type Stack } from '@/lib/vpn';
 import { copyToClipboard } from '@/lib/clipboard';
 
 export const Route = createFileRoute('/')({
@@ -86,7 +86,15 @@ function Dashboard() {
       await refresh();
       notify(`${id} ${action === 'delete' ? 'deleted' : `${action} request completed`}.`);
     } catch (caught) {
-      setActionError(caught instanceof Error ? caught.message : 'Action failed.');
+      if (caught instanceof ConnectionError) {
+        // Starting or stopping a stack changes network interfaces, which can make the
+        // browser drop this request although the server carries on. Reload the real state.
+        await new Promise(resolve => window.setTimeout(resolve, 2000));
+        await refresh();
+        notify(`Connection dropped during ${action}. Check the status of ${id}.`);
+      } else {
+        setActionError(caught instanceof Error ? caught.message : 'Action failed.');
+      }
     } finally {
       setBusy(null);
     }

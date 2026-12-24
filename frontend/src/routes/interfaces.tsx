@@ -2,8 +2,8 @@ import { createFileRoute } from '@tanstack/react-router';
 import { useState } from 'react';
 import { RadioTower, RefreshCw, Wifi } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { OfflineNotice, PageHeading } from '@/components/vpn-shell';
-import { useVpn } from '@/components/vpn-provider';
+import { OfflineNotice, PageHeading } from '@/components/layout/vpn-shell';
+import { useVpn } from '@/components/layout/vpn-provider';
 import type { Stack, WifiInterface } from '@/lib/vpn';
 
 export const Route = createFileRoute('/interfaces')({

@@ -1,5 +1,5 @@
 use crate::config::ConfigManager;
-use crate::docker::DockerManager;
+use crate::host::docker::DockerManager;
 use axum::http::Method;
 use std::env;
 use std::net::SocketAddr;
@@ -13,8 +13,7 @@ use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
 mod api;
 mod auth;
 mod config;
-mod docker;
-mod wifi;
+mod host;
 
 #[tokio::main]
 async fn main() {

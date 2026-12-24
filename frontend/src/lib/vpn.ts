@@ -38,6 +38,9 @@ export type ScannedAccessPoint = {
 /** Fired when the server rejects the session, so the sign-in screen can take over. */
 export const UNAUTHORIZED_EVENT = 'ap-unauthorized';
 
+/** The browser never got a response: the request was dropped or the service is down. */
+export class ConnectionError extends Error {}
+
 export async function vpnRequest<T>(path: string, options: RequestInit = {}): Promise<T> {
   let response: Response;
   try {
@@ -47,7 +50,7 @@ export async function vpnRequest<T>(path: string, options: RequestInit = {}): Pr
       headers: { ...(options.body ? { 'Content-Type': 'application/json' } : {}), ...options.headers },
     });
   } catch {
-    throw new Error('Cannot reach the Rust service. Open this interface from your Rust server.');
+    throw new ConnectionError('Cannot reach the Rust service. Open this interface from your Rust server.');
   }
   if (response.status === 401) {
     window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));

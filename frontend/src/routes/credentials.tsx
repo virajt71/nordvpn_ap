@@ -2,8 +2,8 @@ import { createFileRoute } from '@tanstack/react-router';
 import { useEffect, useState, type FormEvent } from 'react';
 import { Check, Eye, EyeOff, Save } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { OfflineNotice, PageHeading } from '@/components/vpn-shell';
-import { useVpn } from '@/components/vpn-provider';
+import { OfflineNotice, PageHeading } from '@/components/layout/vpn-shell';
+import { useVpn } from '@/components/layout/vpn-provider';
 import type { Credentials } from '@/lib/vpn';
 import { copyToClipboard } from '@/lib/clipboard';
 

@@ -12,7 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import { useVpn } from './vpn-provider';
+import { useVpn } from '@/components/layout/vpn-provider';
 import { TrafficPreview } from './traffic-preview';
 import type { AdGuardDetectResult, Location, ScannedAccessPoint, Stack, WifiInterface } from '@/lib/vpn';
 

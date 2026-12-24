@@ -3,7 +3,7 @@ import { Link, Outlet, useRouterState } from '@tanstack/react-router';
 import { CircleHelp, KeyRound, LayoutDashboard, LockKeyhole, LogOut, Menu, PanelLeft, RadioTower, RefreshCw, Wifi, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { VpnProvider, useVpn } from './vpn-provider';
-import { AuthGate, ChangePasswordDialog, useAccount } from './auth-gate';
+import { AuthGate, ChangePasswordDialog, useAccount } from '@/components/auth/auth-gate';
 
 const nav = [
   { to: '/' as const, label: 'Access points', Icon: LayoutDashboard },
