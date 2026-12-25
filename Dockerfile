@@ -6,10 +6,11 @@ RUN apk add --no-cache musl-dev
 
 WORKDIR /usr/src/ap-manager
 
-# Cache dependencies
+# Cache dependencies. The empty main.rs uses none of them, so Cargo's warnings are
+# switched off for this step only; the real build below still reports its own.
 COPY Cargo.toml Cargo.lock* ./
 RUN mkdir src && echo "fn main() {}" > src/main.rs && \
-    cargo build --release && \
+    CARGO_BUILD_WARNINGS=allow cargo build --release && \
     rm -rf src
 
 # Copy real sources and compile
