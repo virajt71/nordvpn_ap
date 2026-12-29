@@ -63,6 +63,19 @@ find_vpn_pid() {
 }
 
 # ─── Write hostapd config ────────────────────────────────────────────────────
+# Country whose radio rules apply: the host's regulatory domain, else its time zone.
+# Without one, 5 GHz channels are "no IR" and cannot host an access point.
+resolve_wifi_country() {
+    local cc tz
+    cc=$(iw reg get 2>/dev/null | awk '/^global/{g=1; next} g && /^country/{sub(":","",$2); print $2; exit}')
+    if [[ ! "$cc" =~ ^[A-Z]{2}$ ]]; then
+        tz=$(nsenter -t 1 -m -- readlink -f /etc/localtime 2>/dev/null | sed 's|.*/zoneinfo/||')
+        cc=$(nsenter -t 1 -m -- cat /usr/share/zoneinfo/zone1970.tab 2>/dev/null \
+            | awk -v tz="$tz" '!/^#/ && $3 == tz {split($1, c, ","); print c[1]; exit}')
+    fi
+    [[ "$cc" =~ ^[A-Z]{2}$ ]] && echo "$cc"
+}
+
 write_hostapd_conf() {
     local ch="${1:-$AP_CHANNEL}"
     local hw="${2:-$AP_HW_MODE}"
@@ -95,6 +108,15 @@ logger_syslog_level=2
 logger_stdout=-1
 logger_stdout_level=2
 EOF
+
+    local wifi_country
+    wifi_country=$(resolve_wifi_country || true)
+    if [[ -n "$wifi_country" ]]; then
+        log "Using radio rules for country ${wifi_country}"
+        printf 'country_code=%s\nieee80211d=1\n' "$wifi_country" >> "$conf"
+    else
+        warn "Could not tell which country this host is in; 5 GHz will not be usable."
+    fi
 
     case "${AP_SECURITY,,}" in
         none|open)
@@ -140,6 +162,17 @@ EOF
     if [[ "$hostapd_hw_mode" == "a" ]]; then
         if [[ "${hw,,}" == "a" || "${hw,,}" == "ac" || "${hw,,}" == "ax" ]]; then
             echo "ieee80211ac=1" >> "$conf"
+            # 40 MHz and wider need the secondary channel position
+            if [[ "$width" -ge 40 ]] 2>/dev/null; then
+                case "$ch" in
+                    36|44|52|60|100|108|116|124|132|140|149|157)
+                        echo "ht_capab=[HT40+]" >> "$conf"
+                        ;;
+                    40|48|56|64|104|112|120|128|136|144|153|161)
+                        echo "ht_capab=[HT40-]" >> "$conf"
+                        ;;
+                esac
+            fi
             # Auto-calculate 80MHz VHT center frequency index if width >= 80
             if [[ "$width" -ge 80 ]] 2>/dev/null; then
                 local centr_idx=""
@@ -155,15 +188,6 @@ EOF
                     echo "vht_oper_chwidth=1" >> "$conf"
                     echo "vht_oper_centr_freq_seg0_idx=${centr_idx}" >> "$conf"
                 fi
-            elif [[ "$width" -ge 40 ]] 2>/dev/null; then
-                case "$ch" in
-                    36|44|52|60|100|108|116|124|132|140|149|157)
-                        echo "ht_capab=[HT40+]" >> "$conf"
-                        ;;
-                    40|48|56|64|104|112|120|128|136|144|153|161)
-                        echo "ht_capab=[HT40-]" >> "$conf"
-                        ;;
-                esac
             fi
             if [[ "${hw,,}" == "ax" ]]; then
                 echo "ieee80211ax=1" >> "$conf"
@@ -504,6 +528,15 @@ setup_routing_plain() {
     log "Plain bridge routing active (GW: ${uplink_gw:-direct}, dev: ${target_uplink:-default})"
 }
 
+# Remove this AP's DOCKER-USER rules, including ones that name an older bridge
+clear_docker_user_rules() {
+    local rule
+    while read -r rule; do
+        # shellcheck disable=SC2086
+        iptables ${rule/#-A/-D} 2>/dev/null || true
+    done < <(iptables -S DOCKER-USER 2>/dev/null | grep -E -- "^-A .*-[io] ${AP_IFACE} " || true)
+}
+
 # ─── Setup VPN Routing (via gluetun container) ───────────────────────────────
 setup_routing_vpn() {
     local gpid="$1"
@@ -546,6 +579,14 @@ setup_routing_vpn() {
     iptables -D FORWARD -i "$bridge" -o "$AP_IFACE" -j ACCEPT 2>/dev/null || true
     iptables -I FORWARD 2 -i "$AP_IFACE" -o "$bridge" -j ACCEPT
     iptables -I FORWARD 3 -i "$bridge" -o "$AP_IFACE" -j ACCEPT
+
+    # Docker drops traffic entering its bridges before the FORWARD rules above are
+    # reached; DOCKER-USER is evaluated ahead of that drop.
+    if iptables -nL DOCKER-USER >/dev/null 2>&1; then
+        clear_docker_user_rules
+        iptables -I DOCKER-USER -i "$AP_IFACE" -o "$bridge" -j ACCEPT
+        iptables -I DOCKER-USER -i "$bridge" -o "$AP_IFACE" -j ACCEPT
+    fi
 
     # VPN-side: route and masquerade inside gluetun netns
     nsenter -t "$gpid" -n -- bash -s <<EOF
@@ -848,6 +889,7 @@ cleanup() {
     fi
 
     iptables -D FORWARD -i "$AP_IFACE" -p tcp --dport 853 -j REJECT --reject-with tcp-reset 2>/dev/null || true
+    clear_docker_user_rules
 
     ip addr flush dev "$AP_IFACE" 2>/dev/null || true
     ip link set "$AP_IFACE" down 2>/dev/null || true
@@ -961,10 +1003,10 @@ start_hostapd_safe() {
     local supports_5g=0
     local supports_2g=0
     if [[ -n "$phy_name" ]]; then
-        if iw phy "$phy_name" info 2>/dev/null | grep -E "5[0-9]{3}\.0 MHz" >/dev/null 2>&1; then
+        if iw phy "$phy_name" info 2>/dev/null | grep -E "\* 5[0-9]{3}(\.[0-9]+)? MHz" >/dev/null 2>&1; then
             supports_5g=1
         fi
-        if iw phy "$phy_name" info 2>/dev/null | grep -E "24[0-9]{2}\.0 MHz" >/dev/null 2>&1; then
+        if iw phy "$phy_name" info 2>/dev/null | grep -E "\* 24[0-9]{2}(\.[0-9]+)? MHz" >/dev/null 2>&1; then
             supports_2g=1
         fi
     else
