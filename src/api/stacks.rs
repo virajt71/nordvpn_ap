@@ -1,6 +1,6 @@
 //! Creating, editing and controlling access point stacks.
 
-use super::status::{aggregate_status, build_snapshot, publish_stacks, StackStatusDto};
+use super::status::{aggregate_status, build_snapshot, live_radio_for, publish_stacks, StackStatusDto};
 use super::AppState;
 use crate::config::Stack;
 use crate::host::wifi;
@@ -122,24 +122,11 @@ pub(super) async fn create_stack(
         _ => state.config_manager.allocate_resources(&stacks),
     };
 
-    // Audit interface defaults if channel is missing
-    let mut ap_channel = input.ap_channel.unwrap_or(0);
-    let mut ap_hw_mode = input.ap_hw_mode.unwrap_or_else(|| "g".to_string());
-    let mut ap_channel_width = input.ap_channel_width.unwrap_or(20);
-
-    if ap_channel == 0 {
-        // Query wifi auditor for recommendations
-        let wifis = wifi::list_wifi_interfaces();
-        if let Some(w) = wifis.iter().find(|w| w.name == input.ap_iface) {
-            ap_channel = w.default_channel;
-            ap_hw_mode = w.default_hw_mode.clone();
-            ap_channel_width = w.default_width;
-        } else {
-            ap_channel = 6;
-            ap_hw_mode = "g".to_string();
-            ap_channel_width = 20;
-        }
-    }
+    // Channel and width 0 mean Auto: the access point chooses them each time it starts.
+    let ap_channel = input.ap_channel.unwrap_or(0);
+    let default_hw_mode = if ap_channel == 0 { "auto" } else { "g" };
+    let mut ap_hw_mode = input.ap_hw_mode.unwrap_or_else(|| default_hw_mode.to_string());
+    let ap_channel_width = input.ap_channel_width.unwrap_or(if ap_channel == 0 { 0 } else { 20 });
 
     // Auto-normalize hw_mode based on channel band
     if ap_channel > 14 {
@@ -234,7 +221,7 @@ pub(super) async fn create_stack(
         ap_channel,
         ap_hw_mode,
         ap_channel_width,
-        ap_security: input.ap_security.unwrap_or_else(|| "wpa2".to_string()),
+        ap_security: input.ap_security.unwrap_or_else(|| "auto".to_string()),
         auto_reconnect_8h: input.auto_reconnect_8h.or(input.auto_reconnect_12h).unwrap_or(false),
         last_reconnect_at: now,
         mode,
@@ -286,7 +273,9 @@ pub(super) async fn get_stack(Path(id): Path<String>, State(state): State<AppSta
         None
     };
 
+    let radio = live_radio_for(&stack, &status);
     Json(StackStatusDto {
+        radio,
         stack,
         status,
         vpn_ip,

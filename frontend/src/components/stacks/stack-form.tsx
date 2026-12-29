@@ -185,21 +185,14 @@ export function StackForm({
     vpn_type: stack?.vpn_type || "wireguard",
     vpn_country: initialCountry,
     vpn_city: stack?.vpn_city || "",
-    ap_security: stack?.ap_security || "wpa2",
+    ap_security: stack?.ap_security || "auto",
     auto_reconnect_8h: stack?.auto_reconnect_8h ?? stack?.auto_reconnect_12h ?? false,
     subnet: stack?.subnet || "",
     routing_table: stack ? String(stack.routing_table) : "",
-    ap_channel: stack
-      ? String(stack.ap_channel)
-      : initialApMeta
-        ? String(initialApMeta.default_channel)
-        : "",
-    ap_hw_mode: stack?.ap_hw_mode || initialApMeta?.default_hw_mode || "",
-    ap_channel_width: stack
-      ? String(stack.ap_channel_width)
-      : initialApMeta
-        ? String(initialApMeta.default_width)
-        : "",
+    // "" means Auto for channel and width: chosen each time the access point starts.
+    ap_channel: stack?.ap_channel ? String(stack.ap_channel) : "",
+    ap_hw_mode: stack?.ap_hw_mode || "auto",
+    ap_channel_width: stack?.ap_channel_width ? String(stack.ap_channel_width) : "",
   });
 
   const [userEditedId, setUserEditedId] = useState(!!stack?.id);
@@ -327,19 +320,22 @@ export function StackForm({
             ? "a"
             : form.ap_hw_mode === "a" || form.ap_hw_mode === "g"
               ? form.ap_hw_mode
-              : selected?.default_hw_mode === "a"
-                ? "a"
-                : "g";
+              : "auto";
+  const bandLabel =
+    effectiveHwMode === "a" ? "5 GHz" : effectiveHwMode === "g" ? "2.4 GHz" : "Auto band";
 
   const handleHwModeChange = (newMode: string) => {
     setForm((prev) => {
       let nextChannel = prev.ap_channel;
       let nextWidth = prev.ap_channel_width;
-      if (newMode === "g") {
-        if (Number(nextChannel) > 14) nextChannel = "6";
-        if (Number(nextWidth) > 40) nextWidth = "20";
+      if (newMode === "auto") {
+        nextChannel = "";
+        nextWidth = "";
+      } else if (newMode === "g") {
+        if (Number(nextChannel) > 14) nextChannel = "";
+        if (Number(nextWidth) > 40) nextWidth = "";
       } else if (newMode === "a") {
-        if (Number(nextChannel) <= 14 && nextChannel !== "") nextChannel = "36";
+        if (Number(nextChannel) <= 14) nextChannel = "";
       }
       return {
         ...prev,
@@ -368,9 +364,6 @@ export function StackForm({
         next = {
           ...next,
           ap_iface: candidate.name,
-          ap_channel: next.ap_channel || String(candidate.default_channel),
-          ap_hw_mode: next.ap_hw_mode || candidate.default_hw_mode,
-          ap_channel_width: next.ap_channel_width || String(candidate.default_width),
         };
       } else if (next.ap_iface) {
         next = { ...next, ap_iface: "" };
@@ -407,34 +400,25 @@ export function StackForm({
         nextUplink = alt?.name || "";
       }
 
-      let nextHwMode = prev.ap_hw_mode || iface.default_hw_mode;
-      if (!iface.supports_5ghz && nextHwMode === "a") {
-        nextHwMode = "g";
-      } else if (!iface.supports_2_4ghz && nextHwMode === "g") {
-        nextHwMode = "a";
+      let nextHwMode = prev.ap_hw_mode || "auto";
+      if (
+        (!iface.supports_5ghz && nextHwMode === "a") ||
+        (!iface.supports_2_4ghz && nextHwMode === "g")
+      ) {
+        nextHwMode = "auto";
       }
-
-      let nextChannel = prev.ap_channel;
-      if (nextHwMode === "g" && Number(nextChannel) > 14) {
-        nextChannel = String(iface.default_channel || 6);
-      } else if (nextHwMode === "a" && Number(nextChannel) <= 14 && nextChannel !== "") {
-        nextChannel = "36";
-      }
-
-      let nextWidth = prev.ap_channel_width;
-      if (nextHwMode === "g" && Number(nextWidth) > 40) {
-        nextWidth = "20";
-      }
+      const bandDropped = nextHwMode !== (prev.ap_hw_mode || "auto");
+      const wpa3Dropped =
+        !iface.supports_wpa3 && (prev.ap_security === "wpa3" || prev.ap_security === "wpa2-wpa3");
 
       return {
         ...prev,
         ap_iface: iface.name,
         uplink_iface: nextUplink,
-        ap_security:
-          !iface.supports_wpa3 && prev.ap_security === "wpa3" ? "wpa2" : prev.ap_security,
-        ap_channel: nextChannel,
+        ap_security: wpa3Dropped ? "wpa2" : prev.ap_security,
+        ap_channel: bandDropped ? "" : prev.ap_channel,
         ap_hw_mode: nextHwMode,
-        ap_channel_width: nextWidth,
+        ap_channel_width: bandDropped ? "" : prev.ap_channel_width,
       };
     });
   };
@@ -596,9 +580,10 @@ export function StackForm({
         auto_reconnect_12h: isApMode ? form.auto_reconnect_8h : false,
         ...(form.subnet ? { subnet: form.subnet } : {}),
         ...(form.routing_table ? { routing_table: Number(form.routing_table) } : {}),
-        ...(form.ap_channel ? { ap_channel: Number(form.ap_channel) } : {}),
-        ...(effectiveHwMode ? { ap_hw_mode: effectiveHwMode } : {}),
-        ...(form.ap_channel_width ? { ap_channel_width: Number(form.ap_channel_width) } : {}),
+        // 0 is Auto. It is always sent, so that an update can switch back to it.
+        ap_channel: Number(form.ap_channel) || 0,
+        ap_hw_mode: effectiveHwMode,
+        ap_channel_width: Number(form.ap_channel_width) || 0,
       };
 
       await request(stack ? `/stacks/${encodeURIComponent(stack.id)}` : "/stacks", {
@@ -1295,7 +1280,7 @@ export function StackForm({
                     <span className="block text-[15px] font-semibold">Advanced settings</span>
                     <span className="block truncate font-mono text-xs text-muted-foreground group-open:hidden">
                       {[
-                        effectiveHwMode === "a" ? "5 GHz" : "2.4 GHz",
+                        bandLabel,
                         `ch ${form.ap_channel || "auto"}`,
                         form.ap_channel_width ? `${form.ap_channel_width} MHz` : "width auto",
                         form.ap_security.toUpperCase(),
@@ -1321,6 +1306,12 @@ export function StackForm({
                           className="mt-1 flex h-11 gap-1 rounded-lg border border-input p-1"
                         >
                           {[
+                            {
+                              value: "auto",
+                              label: "Auto",
+                              hint: "5 GHz when the radio allows it",
+                              ok: true,
+                            },
                             {
                               value: "g",
                               label: "2.4 GHz",
@@ -1356,10 +1347,12 @@ export function StackForm({
                           value={form.ap_channel}
                           onChange={(e) => set("ap_channel", e.target.value)}
                         >
-                          <option value="">Auto ({effectiveHwMode === "a" ? "36" : "6"})</option>
+                          <option value="">Auto (least crowded)</option>
                           {(effectiveHwMode === "a"
                             ? [36, 40, 44, 48, 149, 153, 157, 161]
-                            : [1, 6, 11, 2, 3, 4, 5, 7, 8, 9, 10, 12, 13]
+                            : effectiveHwMode === "g"
+                              ? [1, 6, 11, 2, 3, 4, 5, 7, 8, 9, 10, 12, 13]
+                              : []
                           ).map((ch) => (
                             <option key={ch} value={String(ch)}>
                               {ch}
@@ -1378,7 +1371,7 @@ export function StackForm({
                           value={form.ap_channel_width}
                           onChange={(e) => set("ap_channel_width", e.target.value)}
                         >
-                          <option value="">Auto ({selected?.default_width || 20} MHz)</option>
+                          <option value="">Auto</option>
                           <option value="20">20 MHz (most stable)</option>
                           {(effectiveHwMode === "g"
                             ? selected?.supports_n || selected?.supports_ax || !selected
@@ -1400,7 +1393,11 @@ export function StackForm({
                           value={form.ap_security}
                           onChange={(e) => set("ap_security", e.target.value)}
                         >
+                          <option value="auto">Auto (strongest the radio supports)</option>
                           <option value="wpa2">WPA2-Personal</option>
+                          {selected?.supports_wpa3 && (
+                            <option value="wpa2-wpa3">WPA2 + WPA3</option>
+                          )}
                           {selected?.supports_wpa3 && <option value="wpa3">WPA3-Personal</option>}
                         </select>
                       </label>
@@ -1568,7 +1565,7 @@ export function StackForm({
               ssid={form.ssid}
               subnet={form.subnet}
               radio={form.ap_iface}
-              band={effectiveHwMode === "a" ? "5 GHz" : "2.4 GHz"}
+              band={bandLabel}
               channel={form.ap_channel}
               vpn={form.mode === "ap"}
               country={form.vpn_city || form.vpn_country}

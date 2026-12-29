@@ -29,6 +29,11 @@ the server answers `401`.
 | `POST` | `/api/stacks/:id/restart` | Restart |
 | `GET` | `/api/stacks/:id/logs` | Logs of the access point, gluetun and AdGuard containers |
 
+Radio fields of a stack: `ap_channel` and `ap_channel_width` take `0` for Auto, `ap_hw_mode` takes
+`auto`, `a` or `g`, and `ap_security` takes `auto`, `wpa2`, `wpa2-wpa3` or `wpa3`. Auto values are
+chosen by the access point on every start; its log has a `RADIO:` line with the choice and why.
+A running stack's `radio` field gives the channel and width in use.
+
 ## Credentials
 
 | Method | Endpoint | Description |

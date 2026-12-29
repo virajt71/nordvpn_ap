@@ -25,6 +25,8 @@ export type Stack = {
   status: "running" | "stopped" | "starting" | "error";
   vpn_ip: string | null;
   containers: { name: string; status: string }[];
+  /** Channel and width in use, while running. */
+  radio?: string | null;
 };
 export type WifiInterface = {
   name: string;

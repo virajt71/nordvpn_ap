@@ -6,6 +6,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 COPY access_point/wifi-ap-entrypoint.sh /entrypoint.sh
-RUN chmod +x /entrypoint.sh
+COPY access_point/radio-select.sh /radio-select.sh
+RUN chmod +x /entrypoint.sh /radio-select.sh
 
 ENTRYPOINT ["/entrypoint.sh"]

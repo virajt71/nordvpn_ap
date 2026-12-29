@@ -175,10 +175,8 @@ fn audit_interface(iface: &str) -> WifiInterface {
             }
         }
 
-        let mut supports_wpa3 = false;
-        if stdout.to_lowercase().contains("sae") || stdout.contains("00-0f-ac:8") {
-            supports_wpa3 = true;
-        }
+        // WPA3 needs protected management frames, which need the CMAC cipher.
+        let supports_wpa3 = stdout.contains("(00-0f-ac:6)");
 
         default_interface.supports_ap = supports_ap;
         default_interface.supports_2_4ghz = supports_2_4ghz;
@@ -226,6 +224,25 @@ pub struct ScannedAccessPoint {
     pub security: String,
     #[serde(default)]
     pub is_saved: bool,
+}
+
+/// What an access point interface is broadcasting on, e.g. "ch 36 · 5 GHz · 80 MHz".
+pub fn live_radio(iface: &str) -> Option<String> {
+    let out = Command::new("iw").args(["dev", iface, "info"]).output().ok()?;
+    parse_live_radio(&String::from_utf8_lossy(&out.stdout))
+}
+
+fn parse_live_radio(info: &str) -> Option<String> {
+    if !info.lines().any(|l| l.trim() == "type AP") {
+        return None;
+    }
+    // "channel 36 (5180 MHz), width: 80 MHz, center1: 5210 MHz"
+    let line = info.lines().find_map(|l| l.trim().strip_prefix("channel "))?;
+    let mut words = line.split_whitespace();
+    let channel: u8 = words.next()?.parse().ok()?;
+    let width = line.split("width: ").nth(1)?.split_whitespace().next()?;
+    let band = if channel > 14 { "5" } else { "2.4" };
+    Some(format!("ch {channel} · {band} GHz · {width} MHz"))
 }
 
 pub fn dbm_to_percent(dbm: i32) -> u8 {
@@ -803,6 +820,13 @@ mod tests {
         assert_eq!(freq_to_channel(5180), 36);
         assert_eq!(freq_to_channel(5200), 40);
         assert_eq!(freq_to_channel(5745), 149);
+    }
+
+    #[test]
+    fn test_parse_live_radio() {
+        let info = "Interface wlan0\n\ttype AP\n\tchannel 36 (5180 MHz), width: 80 MHz, center1: 5210 MHz\n";
+        assert_eq!(parse_live_radio(info).as_deref(), Some("ch 36 · 5 GHz · 80 MHz"));
+        assert_eq!(parse_live_radio(&info.replace("type AP", "type managed")), None);
     }
 
     #[test]

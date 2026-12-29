@@ -32,7 +32,11 @@ export function TrafficPath({ stack }: { stack: Stack }) {
     {
       role: "Access point radio",
       name: stack.ap_iface,
-      detail: `${stack.ap_hw_mode === "a" ? "5 GHz" : "2.4 GHz"} · ch ${stack.ap_channel || "auto"}`,
+      detail:
+        (up && stack.radio) ||
+        (stack.ap_channel
+          ? `${stack.ap_channel > 14 ? "5 GHz" : "2.4 GHz"} · ch ${stack.ap_channel}`
+          : "auto channel"),
     },
     route,
     {

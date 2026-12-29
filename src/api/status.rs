@@ -28,6 +28,16 @@ pub struct StackStatusDto {
     pub status: String, // "stopped", "starting", "running", "error"
     pub vpn_ip: Option<String>,
     pub containers: Vec<ContainerStatusDto>,
+    /// Channel and width the hotspot is broadcasting on, while it runs.
+    pub radio: Option<String>,
+}
+
+pub(super) fn live_radio_for(stack: &Stack, status: &str) -> Option<String> {
+    if status == "running" {
+        crate::host::wifi::live_radio(&stack.ap_iface)
+    } else {
+        None
+    }
 }
 
 // Inspect stack containers dynamically based on stack features and derive aggregate status.
@@ -72,7 +82,8 @@ pub(super) fn build_snapshot(state: &AppState) -> Vec<StackStatusDto> {
             } else {
                 None
             };
-            StackStatusDto { stack: s, status, vpn_ip, containers }
+            let radio = live_radio_for(&s, &status);
+            StackStatusDto { stack: s, status, vpn_ip, containers, radio }
         })
         .collect()
 }

@@ -39,6 +39,9 @@ DHCP_LEASE="${DHCP_LEASE:-12h}"
 GLUETUN_PID=""
 HOSTAPD_PID=""
 
+RADIO_SELECT="${RADIO_SELECT:-/radio-select.sh}"
+PHY_INFO="/tmp/phy-${COUNTRY:-vpn0}.txt"
+
 TAG="[wifi-ap/${COUNTRY}]"
 log()  { echo "==> ${TAG} $*"; }
 warn() { echo "WARN ${TAG} $*"; }
@@ -145,6 +148,7 @@ wpa=2
 wpa_key_mgmt=WPA-PSK SAE
 rsn_pairwise=CCMP
 ieee80211w=1
+sae_require_mfp=1
 wpa_passphrase=${AP_PASSWORD}
 sae_password=${AP_PASSWORD}
 EOF
@@ -159,53 +163,104 @@ EOF
             ;;
     esac
 
-    if [[ "$hostapd_hw_mode" == "a" ]]; then
-        if [[ "${hw,,}" == "a" || "${hw,,}" == "ac" || "${hw,,}" == "ax" ]]; then
-            echo "ieee80211ac=1" >> "$conf"
-            # 40 MHz and wider need the secondary channel position
-            if [[ "$width" -ge 40 ]] 2>/dev/null; then
-                case "$ch" in
-                    36|44|52|60|100|108|116|124|132|140|149|157)
-                        echo "ht_capab=[HT40+]" >> "$conf"
-                        ;;
-                    40|48|56|64|104|112|120|128|136|144|153|161)
-                        echo "ht_capab=[HT40-]" >> "$conf"
-                        ;;
-                esac
-            fi
-            # Auto-calculate 80MHz VHT center frequency index if width >= 80
-            if [[ "$width" -ge 80 ]] 2>/dev/null; then
-                local centr_idx=""
-                case "$ch" in
-                    36|40|44|48) centr_idx="42" ;;
-                    52|56|60|64) centr_idx="58" ;;
-                    100|104|108|112) centr_idx="106" ;;
-                    116|120|124|128) centr_idx="122" ;;
-                    132|136|140|144) centr_idx="138" ;;
-                    149|153|157|161) centr_idx="155" ;;
-                esac
-                if [[ -n "$centr_idx" ]]; then
-                    echo "vht_oper_chwidth=1" >> "$conf"
-                    echo "vht_oper_centr_freq_seg0_idx=${centr_idx}" >> "$conf"
-                fi
-            fi
-            if [[ "${hw,,}" == "ax" ]]; then
-                echo "ieee80211ax=1" >> "$conf"
-            fi
-        fi
-    else
-        # 2.4 GHz band
-        if [[ "$width" -ge 40 ]] 2>/dev/null; then
-            if [[ "$ch" -le 7 ]] 2>/dev/null; then
-                echo "ht_capab=[HT40+]" >> "$conf"
-            else
-                echo "ht_capab=[HT40-]" >> "$conf"
-            fi
-        fi
-        if [[ "${hw,,}" == "ax" ]]; then
-            echo "ieee80211ax=1" >> "$conf"
+    local band="g"
+    [[ "$hostapd_hw_mode" == "a" ]] && band="a"
+
+    # hostapd takes a single ht_capab line: secondary channel position plus adapter flags
+    local ht40="" ht_flags=""
+    if [[ "$width" -ge 40 ]] 2>/dev/null; then
+        if [[ "$band" == "a" ]]; then
+            case "$ch" in
+                36|44|52|60|100|108|116|124|132|140|149|157) ht40="[HT40+]" ;;
+                40|48|56|64|104|112|120|128|136|144|153|161) ht40="[HT40-]" ;;
+            esac
+        elif [[ "$ch" -le 7 ]] 2>/dev/null; then
+            ht40="[HT40+]"
+        else
+            ht40="[HT40-]"
         fi
     fi
+    [[ -s "$PHY_INFO" ]] && ht_flags=$("$RADIO_SELECT" capab "$PHY_INFO" "$band" ht || true)
+    [[ -n "$ht40$ht_flags" ]] && echo "ht_capab=${ht40}${ht_flags}" >> "$conf"
+
+    if [[ "$band" == "a" && ( "${hw,,}" == "a" || "${hw,,}" == "ac" || "${hw,,}" == "ax" ) ]] \
+        && { [[ ! -s "$PHY_INFO" ]] || grep -q "VHT Capabilities" "$PHY_INFO"; }; then
+        echo "ieee80211ac=1" >> "$conf"
+        local vht_flags=""
+        [[ -s "$PHY_INFO" ]] && vht_flags=$("$RADIO_SELECT" capab "$PHY_INFO" a vht || true)
+        [[ -n "$vht_flags" ]] && echo "vht_capab=${vht_flags}" >> "$conf"
+        # Auto-calculate 80MHz VHT center frequency index if width >= 80
+        if [[ "$width" -ge 80 ]] 2>/dev/null; then
+            local centr_idx=""
+            case "$ch" in
+                36|40|44|48) centr_idx="42" ;;
+                52|56|60|64) centr_idx="58" ;;
+                100|104|108|112) centr_idx="106" ;;
+                116|120|124|128) centr_idx="122" ;;
+                132|136|140|144) centr_idx="138" ;;
+                149|153|157|161) centr_idx="155" ;;
+            esac
+            if [[ -n "$centr_idx" ]]; then
+                echo "vht_oper_chwidth=1" >> "$conf"
+                echo "vht_oper_centr_freq_seg0_idx=${centr_idx}" >> "$conf"
+            fi
+        fi
+    fi
+    if [[ "${hw,,}" == "ax" ]]; then
+        echo "ieee80211ax=1" >> "$conf"
+    fi
+}
+
+# ─── Choose radio and security settings ──────────────────────────────────────
+# Runs once before hostapd, while the adapter is free to scan. AP_CHANNEL=0 means
+# "pick the channel"; AP_CHANNEL_WIDTH=0 and AP_SECURITY=auto likewise.
+select_radio() {
+    local phy cc scan="/tmp/scan-${COUNTRY}.txt" reason="set by you"
+    phy=$(iw dev "$AP_IFACE" info 2>/dev/null | awk '/wiphy/{print "phy"$2}')
+
+    # Channel permissions depend on the country, so set it before reading them.
+    cc=$(resolve_wifi_country || true)
+    if [[ -n "$cc" ]]; then
+        iw reg set "$cc" 2>/dev/null || true
+        sleep 1
+    fi
+    [[ -n "$phy" ]] && iw phy "$phy" info >"$PHY_INFO" 2>/dev/null
+
+    if [[ "${AP_SECURITY,,}" == "auto" ]]; then
+        AP_SECURITY=$("$RADIO_SELECT" security "$PHY_INFO" || echo "wpa2")
+    fi
+
+    if [[ "$AP_CHANNEL" -eq 0 || "$AP_CHANNEL_WIDTH" -eq 0 ]]; then
+        : >"$scan"
+        if [[ "$AP_CHANNEL" -eq 0 ]]; then
+            log "Surveying nearby networks on ${AP_IFACE}..."
+            nsenter -t 1 -m -u -i -n -- nmcli dev set "$AP_IFACE" managed no 2>/dev/null || true
+            pkill -f "hostapd.*${AP_IFACE}" 2>/dev/null || true
+            rfkill unblock wifi 2>/dev/null || true
+            ip link set "$AP_IFACE" down 2>/dev/null || true
+            iw dev "$AP_IFACE" set type managed 2>/dev/null || true
+            ip link set "$AP_IFACE" up 2>/dev/null || true
+            for _ in 1 2 3; do
+                iw dev "$AP_IFACE" scan >"$scan" 2>/dev/null && break
+                sleep 2
+            done
+            [[ -s "$scan" ]] || warn "Survey returned nothing; using default channels."
+        fi
+        local band="auto" picked
+        [[ "${AP_HW_MODE,,}" == "g" || "${AP_HW_MODE,,}" == "b" ]] && band="g"
+        [[ "${AP_HW_MODE,,}" == "a" || "${AP_HW_MODE,,}" == "ac" ]] && band="a"
+        if picked=$("$RADIO_SELECT" pick "$PHY_INFO" "$scan" "$band" "$AP_CHANNEL" "$AP_CHANNEL_WIDTH"); then
+            read -r band AP_CHANNEL AP_CHANNEL_WIDTH reason <<<"$picked"
+        else
+            warn "Radio selection failed; using 2.4 GHz channel 6."
+            band="g" AP_CHANNEL=6 AP_CHANNEL_WIDTH=20 reason="selection failed"
+        fi
+        # ax is only kept when asked for by name
+        [[ "${AP_HW_MODE,,}" == "ax" ]] || AP_HW_MODE="$band"
+    fi
+    [[ "${AP_HW_MODE,,}" == "auto" ]] && AP_HW_MODE=$([[ "$AP_CHANNEL" -gt 14 ]] && echo a || echo g)
+
+    log "RADIO: band=$([[ "$AP_CHANNEL" -gt 14 ]] && echo 5GHz || echo 2.4GHz) channel=${AP_CHANNEL} width=${AP_CHANNEL_WIDTH} security=${AP_SECURITY} reason=${reason}"
 }
 
 # ─── Write dnsmasq config ────────────────────────────────────────────────────
@@ -1107,6 +1162,7 @@ start_hostapd_safe() {
 }
 
 # 3. Build configurations
+select_radio
 write_hostapd_conf
 write_dnsmasq_conf
 

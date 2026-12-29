@@ -35,6 +35,9 @@ jobs:
       - name: Run Cargo Test
         run: cargo test --all-features
 
+      - name: Test radio selection
+        run: bash access_point/test-radio-select.sh
+
       - name: Run Cargo Audit (Vulnerability Scanner)
         uses: actions-rust-lang/audit@v1
 
